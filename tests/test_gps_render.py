@@ -15,7 +15,7 @@ BLUE = (-2, -2, 2)
 
 
 class GPSRenderTests(unittest.TestCase):
-    def render(self, rows, frames=1, ss=1, accumulate=True, extra=()):
+    def render(self, rows, frames=1, ss=1, accumulate=True, extra=(), budget_m=1):
         with tempfile.TemporaryDirectory() as directory:
             scene = Path(directory) / 'scene.ply'
             pixels = Path(directory) / 'frame.f32'
@@ -29,7 +29,7 @@ class GPSRenderTests(unittest.TestCase):
             # llvmpipe can report a tiny synthetic NVX free-memory budget.
             env = dict(os.environ, MESA_EXTENSION_OVERRIDE='-GL_NVX_gpu_memory_info')
             run = subprocess.run(['bash', 'tests/render_gsanim.sh', f'ply={scene}',
-                                  'render_mode=gps', 'width=97', 'height=65', 'gps_budget_m=1',
+                                  'render_mode=gps', 'width=97', 'height=65', f'gps_budget_m={budget_m}',
                                   f'gps_ss={ss}', f'frames={frames}', f'linear_capture={pixels}',
                                   'gps_accumulation=' + ('on' if accumulate else 'off'), *extra],
                                  cwd=ROOT, env=env, text=True, capture_output=True, timeout=60)
@@ -87,6 +87,14 @@ class GPSRenderTests(unittest.TestCase):
         switched, image = self.render(rows, frames=5, extra=['exercise_modes=1'])
         self.assertEqual(switched[2], 3)
         self.assertTrue(any(r > .5 for r, g, b, a in image))
+
+    def test_multirow_dispatch(self):
+        # A full default budget needs 65,536 groups, one beyond the portable
+        # X limit. The native harness checks the indirect command dimensions.
+        stats, image = self.render([(1, 1, RED)] * 2048, budget_m=16)
+        self.assertGreater(stats[0], 16 * 1024 * 1024)
+        self.assertEqual(stats[1:], (1, 1))
+        self.assertEqual(image[len(image) // 2], (1, 0, 0, 1))
 
     def test_clipped_work(self):
         rows = [(1, 1, RED)] * 128
