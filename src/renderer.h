@@ -80,10 +80,8 @@ struct MeshGpu {
 
 // GPS resolves directly into ping-pong history, independently of stochastic quads.
 struct GaussianPointSplatGpu {
-    sg_buffer depth_key_buffer;
-    sg_view   depth_key_buffer_view;
-    sg_buffer color_buffer;
-    sg_view   color_buffer_view;
+    sg_buffer winner_buffer;
+    sg_view   winner_buffer_view;
     sg_buffer point_offset_buffer;
     sg_view   point_offset_buffer_view;
     sg_buffer point_work_buffer;

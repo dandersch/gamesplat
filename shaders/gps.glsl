@@ -1,7 +1,4 @@
-// Experimental Gaussian Point Splatting prototype.
-// This validates the compute-splat -> resolve -> stochastic display path.
-// It still uses a prototype global work budget and does not implement the
-// final 64-bit packed depth/color atomic path.
+// Gaussian Point Splatting. Each subpixel holds the winning Gaussian ID.
 
 @cs gps_clear_cs
 struct GpsUIntData {
@@ -14,12 +11,8 @@ layout(binding = 0) uniform GpsClearUBO {
     int reset_work;
 };
 
-layout(binding = 0) buffer GpsClearDepthKeys {
-    GpsUIntData gps_depth_keys[];
-};
-
-layout(binding = 1) buffer GpsClearColors {
-    GpsUIntData gps_colors[];
+layout(binding = 0) buffer GpsClearWinners {
+    GpsUIntData winners[];
 };
 
 layout(binding = 2) buffer GpsClearWorkCount {
@@ -35,8 +28,7 @@ void main() {
         work_count[0].count = 0u;
         work_count[1].count = 0u;
     }
-    gps_depth_keys[idx].count = 0xFFFFFFFFu;
-    gps_colors[idx].count = 0u;
+    winners[idx].count = 0xFFFFFFFFu;
 }
 @end
 
@@ -61,7 +53,7 @@ struct GpsExpandUIntData {
 struct GpsPreparedData {
     vec4 mean_basis; // xy mean, z l00, w l10
     vec4 sampling;   // x l11, y alpha, z dilog(alpha)
-    uvec4 packed;    // x depth key, y color, z first work index
+    uvec4 packed;    // x depth key, y first work index
 };
 
 layout(binding = 0) uniform GpsExpandUBO {
@@ -69,7 +61,6 @@ layout(binding = 0) uniform GpsExpandUBO {
     int max_work_items;
     float supersample_factor;
     float clip_z_01;
-    int linear_color;
 };
 
 layout(binding = 0) readonly buffer GpsExpandProjectedSplatBuffer {
@@ -152,16 +143,10 @@ void main() {
     float dilog_alpha = dilog(alpha);
     float ndc_depth = projected_splats[splat_id].conic_depth.w;
     float z = mix(ndc_depth * 0.5 + 0.5, ndc_depth, clip_z_01);
-    uint depth_key = uint(clamp(z, 0.0, 1.0) * 4294967294.0);
-    vec3 clamped_color = clamp(color_opacity.rgb, vec3(0.0), vec3(1.0));
-    uvec3 rgb = uvec3(round(clamped_color * 255.0));
-    uint packed_color = rgb.r | (rgb.g << 8u) | (rgb.b << 16u) | 0xFF000000u;
-    // HDR assets carry original row identity instead of quantized RGB. Resolve
-    // fetches the unclamped radiance from the resident projected-splat buffer.
-    if (linear_color != 0) packed_color = splat_id;
+    uint depth_key = floatBitsToUint(clamp(z, 0.0, 1.0));
     prepared_splats[splat_id].mean_basis = vec4(mean, l00, l10);
     prepared_splats[splat_id].sampling = vec4(l11, alpha, dilog_alpha, 0.0);
-    prepared_splats[splat_id].packed = uvec4(depth_key, packed_color, base, 0u);
+    prepared_splats[splat_id].packed = uvec4(depth_key, base, 0u, 0u);
 
     for (uint i = 0u; i < write_count; ++i) {
         point_work[base + i].count = splat_id;
@@ -202,7 +187,7 @@ void main() {
 struct GpsPreparedSplatData {
     vec4 mean_basis; // xy mean, z l00, w l10
     vec4 sampling;   // x l11, y alpha, z dilog(alpha)
-    uvec4 packed;    // x depth key, y color, z first work index
+    uvec4 packed;    // x depth key, y first work index
 };
 
 struct GpsSplatUIntData {
@@ -220,12 +205,8 @@ layout(binding = 0) readonly buffer GpsPreparedSplatBuffer {
     GpsPreparedSplatData prepared_splats[];
 };
 
-layout(binding = 2) buffer GpsDepthKeys {
-    GpsSplatUIntData gps_depth_keys[];
-};
-
-layout(binding = 3) buffer GpsColors {
-    GpsSplatUIntData gps_colors[];
+layout(binding = 2) buffer GpsWinners {
+    GpsSplatUIntData winners[];
 };
 
 layout(binding = 4) readonly buffer GpsSplatPointWork {
@@ -252,7 +233,7 @@ void main() {
     uint splat_id = point_work[work_idx].count;
     GpsPreparedSplatData prepared = prepared_splats[splat_id];
     // Expansion reserves a contiguous range, even when the budget clips its tail.
-    uint sample_idx = work_idx - prepared.packed.z;
+    uint sample_idx = work_idx - prepared.packed.y;
     vec2 mean = prepared.mean_basis.xy;
     float l00 = prepared.mean_basis.z;
     float l10 = prepared.mean_basis.w;
@@ -260,7 +241,6 @@ void main() {
     float alpha = prepared.sampling.y;
     float dilog_alpha = prepared.sampling.z;
     uint depth_key = prepared.packed.x;
-    uint packed_color = prepared.packed.y;
 
     ivec2 extent = ivec2(viewport);
 
@@ -290,9 +270,21 @@ void main() {
         ivec2 pixel = ivec2(floor(point + vec2(0.5)));
         if (pixel.x >= 0 && pixel.y >= 0 && pixel.x < extent.x && pixel.y < extent.y) {
             uint pixel_index = uint(pixel.y * extent.x + pixel.x);
-            uint old_key = atomicMin(gps_depth_keys[pixel_index].count, depth_key);
-            if (depth_key < old_key) {
-                gps_colors[pixel_index].count = packed_color;
+            // Publish depth and color together through one immutable ID. A
+            // competing writer can only improve (depth, ID), never revert it.
+            uint expected = 0xFFFFFFFFu;
+            for (;;) {
+                uint old = atomicCompSwap(winners[pixel_index].count, expected, splat_id);
+#if SOKOL_WGSL
+                // WGSL's weak exchange can return the expected value without
+                // writing. Retry until we observe our own ID or a competitor.
+                if (old == expected) continue;
+#else
+                if (old == expected) break;
+#endif
+                uint other_depth = prepared_splats[old].packed.x;
+                if (other_depth < depth_key || (other_depth == depth_key && old <= splat_id)) break;
+                expected = old;
             }
         }
     }
@@ -326,12 +318,8 @@ layout(binding = 3) uniform texture2D gps_history;
 @sampler_type gps_history_smp nonfiltering
 layout(binding = 0) uniform sampler gps_history_smp;
 
-layout(binding = 0) readonly buffer GpsResolveDepthKeys {
-    GpsResolveUIntData gps_depth_keys[];
-};
-
-layout(binding = 1) readonly buffer GpsResolveColors {
-    GpsResolveUIntData gps_colors[];
+layout(binding = 0) readonly buffer GpsResolveWinners {
+    GpsResolveUIntData winners[];
 };
 
 struct GpsResolveProjectedData {
@@ -345,14 +333,6 @@ layout(binding = 2) readonly buffer GpsResolveProjectedSplats {
 };
 
 layout(location = 0) out vec4 out_color;
-
-vec3 unpack_rgb8(uint packed) {
-    return vec3(
-        float(packed & 255u),
-        float((packed >> 8u) & 255u),
-        float((packed >> 16u) & 255u)
-    ) / 255.0;
-}
 
 void main() {
     ivec2 pixel = ivec2(gl_FragCoord.xy);
@@ -368,14 +348,10 @@ void main() {
             if (x >= ss) break;
             ivec2 sp = base + ivec2(x, y);
             uint idx = uint(sp.y * gps_width + sp.x);
-            uint depth_key = gps_depth_keys[idx].count;
-            if (depth_key != 0xFFFFFFFFu) {
-                uint payload = gps_colors[idx].count;
-                if (linear_color != 0) {
-                    premul_color_sum += projected_splats[payload].color_opacity.rgb;
-                } else {
-                    premul_color_sum += unpack_rgb8(payload);
-                }
+            uint winner = winners[idx].count;
+            if (winner != 0xFFFFFFFFu) {
+                vec3 rgb = projected_splats[winner].color_opacity.rgb;
+                premul_color_sum += linear_color != 0 ? rgb : clamp(rgb, 0.0, 1.0);
                 coverage_count += 1.0;
             }
         }

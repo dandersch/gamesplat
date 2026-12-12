@@ -1330,10 +1330,8 @@ static void renderer_destroy_stochastic_targets(Renderer* r) {
 }
 
 static void gps_gpu_release(GaussianPointSplatGpu* gps) {
-    if (gps->depth_key_buffer_view.id) sg_destroy_view(gps->depth_key_buffer_view);
-    if (gps->depth_key_buffer.id)      sg_destroy_buffer(gps->depth_key_buffer);
-    if (gps->color_buffer_view.id) sg_destroy_view(gps->color_buffer_view);
-    if (gps->color_buffer.id)      sg_destroy_buffer(gps->color_buffer);
+    sg_destroy_view(gps->winner_buffer_view);
+    sg_destroy_buffer(gps->winner_buffer);
     if (gps->point_offset_buffer_view.id) sg_destroy_view(gps->point_offset_buffer_view);
     if (gps->point_offset_buffer.id)      sg_destroy_buffer(gps->point_offset_buffer);
     if (gps->point_work_buffer_view.id) sg_destroy_view(gps->point_work_buffer_view);
@@ -1430,19 +1428,13 @@ static bool renderer_ensure_gps_targets(Renderer* r, int width, int height) {
     if (supersample > 4u) supersample = 4u;
     if (gps->width == (uint32_t)width && gps->height == (uint32_t)height &&
         gps->supersample_factor == supersample &&
-        gps->depth_key_buffer.id && gps->color_buffer.id &&
+        gps->winner_buffer.id &&
         gps->resolved_color_image[0].id && gps->resolved_color_image[1].id) {
         return true;
     }
 
-    if (gps->depth_key_buffer_view.id) sg_destroy_view(gps->depth_key_buffer_view);
-    if (gps->depth_key_buffer.id)      sg_destroy_buffer(gps->depth_key_buffer);
-    if (gps->color_buffer_view.id) sg_destroy_view(gps->color_buffer_view);
-    if (gps->color_buffer.id)      sg_destroy_buffer(gps->color_buffer);
-    gps->depth_key_buffer_view = {};
-    gps->depth_key_buffer = {};
-    gps->color_buffer_view = {};
-    gps->color_buffer = {};
+    sg_destroy_view(gps->winner_buffer_view);
+    sg_destroy_buffer(gps->winner_buffer);
     gps->width = 0;
     gps->height = 0;
     gps->supersample_factor = 0;
@@ -1454,24 +1446,13 @@ static bool renderer_ensure_gps_targets(Renderer* r, int width, int height) {
     sg_buffer_desc bd = {};
     bd.usage.storage_buffer = true;
     bd.size = pixel_count * sizeof(uint32_t);
-    bd.label = "gps-depth-key-buffer";
-    gps->depth_key_buffer = sg_make_buffer(&bd);
+    bd.label = "gps-winner-buffer";
+    gps->winner_buffer = sg_make_buffer(&bd);
 
     sg_view_desc vd = {};
-    vd.storage_buffer.buffer = gps->depth_key_buffer;
-    vd.label = "gps-depth-key-buffer-view";
-    gps->depth_key_buffer_view = sg_make_view(&vd);
-
-    bd = {};
-    bd.usage.storage_buffer = true;
-    bd.size = pixel_count * sizeof(uint32_t);
-    bd.label = "gps-color-buffer";
-    gps->color_buffer = sg_make_buffer(&bd);
-
-    vd = {};
-    vd.storage_buffer.buffer = gps->color_buffer;
-    vd.label = "gps-color-buffer-view";
-    gps->color_buffer_view = sg_make_view(&vd);
+    vd.storage_buffer.buffer = gps->winner_buffer;
+    vd.label = "gps-winner-buffer-view";
+    gps->winner_buffer_view = sg_make_view(&vd);
 
     sg_image_desc color_desc = {};
     color_desc.type = SG_IMAGETYPE_2D;
@@ -1497,7 +1478,7 @@ static bool renderer_ensure_gps_targets(Renderer* r, int width, int height) {
     gps->height = (uint32_t)height;
     gps->supersample_factor = supersample;
 
-    return gps->depth_key_buffer_view.id && gps->color_buffer_view.id;
+    return gps->winner_buffer_view.id;
 }
 
 static bool renderer_ensure_stochastic_targets(Renderer* r, int width, int height, bool linear_color) {
@@ -1935,8 +1916,7 @@ static bool renderer_draw_gps_sample(Renderer* r, const GaussianScene* scene, co
     const uint32_t gps_height = gps->height * supersample;
     const uint32_t pixel_count = gps_width * gps_height;
     if (pixel_count == 0 || !r->gps_clear_pipeline.id || !r->gps_expand_pipeline.id || !r->gps_splat_pipeline.id ||
-        !r->gps_resolve_pipeline.id || !gps->depth_key_buffer_view.id ||
-        !gps->color_buffer_view.id || !gps->point_offset_buffer_view.id ||
+        !r->gps_resolve_pipeline.id || !gps->winner_buffer_view.id || !gps->point_offset_buffer_view.id ||
         !gps->point_work_buffer_view.id || !gps->prepared_buffer_view.id ||
         !r->projected_splat_buffer_view.id ||
         !r->unsorted_index_buffer_view.id) {
@@ -1951,8 +1931,7 @@ static bool renderer_draw_gps_sample(Renderer* r, const GaussianScene* scene, co
         sg_begin_pass(&pass);
         sg_apply_pipeline(r->gps_clear_pipeline);
         sg_bindings bnd = {};
-        bnd.views[VIEW_GpsClearDepthKeys] = gps->depth_key_buffer_view;
-        bnd.views[VIEW_GpsClearColors] = gps->color_buffer_view;
+        bnd.views[VIEW_GpsClearWinners] = gps->winner_buffer_view;
         bnd.views[VIEW_GpsClearWorkCount] = gps->point_offset_buffer_view;
         sg_apply_bindings(&bnd);
         GpsClearUBO_t u = {};
@@ -1991,7 +1970,6 @@ static bool renderer_draw_gps_sample(Renderer* r, const GaussianScene* scene, co
             u.max_work_items = (int)max_work_items;
             u.supersample_factor = (float)supersample;
             u.clip_z_01 = cam->clip_z_01;
-            u.linear_color = scene->animation && scene->animation->version == 3;
             sg_apply_uniforms(UB_GpsExpandUBO, SG_RANGE_REF(u));
             sg_dispatch((int)((scene->gaussian_count + 255u) / 256u), 1, 1);
 #if defined(SOKOL_GLCORE)
@@ -2035,8 +2013,7 @@ static bool renderer_draw_gps_sample(Renderer* r, const GaussianScene* scene, co
         sg_apply_pipeline(r->gps_splat_pipeline);
         sg_bindings bnd = {};
         bnd.views[VIEW_GpsPreparedSplatBuffer] = gps->prepared_buffer_view;
-        bnd.views[VIEW_GpsDepthKeys] = gps->depth_key_buffer_view;
-        bnd.views[VIEW_GpsColors] = gps->color_buffer_view;
+        bnd.views[VIEW_GpsWinners] = gps->winner_buffer_view;
         bnd.views[VIEW_GpsSplatPointWork] = gps->point_work_buffer_view;
         bnd.views[VIEW_GpsSplatWorkCount] = gps->point_offset_buffer_view;
         sg_apply_bindings(&bnd);
@@ -2076,8 +2053,7 @@ static bool renderer_draw_gps_sample(Renderer* r, const GaussianScene* scene, co
     sg_begin_pass(&pass);
     sg_apply_pipeline(r->gps_resolve_pipeline);
     sg_bindings bnd = {};
-    bnd.views[VIEW_GpsResolveDepthKeys] = gps->depth_key_buffer_view;
-    bnd.views[VIEW_GpsResolveColors] = gps->color_buffer_view;
+    bnd.views[VIEW_GpsResolveWinners] = gps->winner_buffer_view;
     bnd.views[VIEW_GpsResolveProjectedSplats] = r->projected_splat_buffer_view;
     bnd.views[VIEW_gps_history] = gps->resolved_color_texture_view[write_index ^ 1u];
     bnd.samplers[SMP_gps_history_smp] = r->accum_sampler;
