@@ -84,6 +84,12 @@ for setup. The fly camera starts on the first of those views (Z up, in asset
 space) and can be moved. Check **Reference camera** in the Info panel to lock
 the view for the slider and the A-B transition. Use `baked_views=PATH` to
 specify the file explicitly, including for a reference-decoded static PLY.
+For single-view fits, start locked to the saved camera at its native dimensions:
+
+```sh
+./gsplat ply=scene.gsanim baked_views=scene.views.json reference_camera=on width=768 height=480
+```
+
 Reference cameras keep asset coordinates, use a black background, and preserve
 vertical FOV when expanding a square view to widescreen. The sorted
 reference path renders Gaussians alone into RGBA16F before display clipping;
@@ -94,7 +100,10 @@ but sorted alpha is the reference-compatible comparison mode.
 Reproduce a paused state with `anim_time=0.2` or `anim_state=2`. State selection
 pauses playback; pressing Play returns to the timeline. A missing optional camera
 file leaves the Z-up fly camera at the origin. POC limits are 1M Gaussians, 256
-states, 65536 keys, 1 MiB metadata/header, 256 MiB deltas, and a 512 MiB archive;
+states, 65536 keys, 1 MiB metadata/header, 256 MiB resident deltas, and a 512 MiB archive.
+For 0.1/0.2 tracks above 256 MiB uncompressed, the loader streams the 48-byte
+rows and verifies that only the three DC coefficients change. It keeps four
+bytes per row (signed RGB and padding) and uses the base PLY for higher SH.
 GPU buffer and available-memory limits may impose lower caps. Unsupported
 versions/encodings, invalid timelines, nonfinite values, bad schemas, forbidden
 delta -128, CRC failures, and unknown/duplicate ZIP entries are rejected.

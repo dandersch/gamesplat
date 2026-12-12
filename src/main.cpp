@@ -529,6 +529,7 @@ static void app_init(void) {
     if (state->scene.animation || !state->baked_views.poses.empty())
         state->cam.z_up = true;
     if (!state->baked_views.poses.empty()) {
+        state->baked_views.follow_reference = sargs_boolean("reference_camera");
         camera_set_from_baked_pose(&state->cam, state->baked_views.poses[0].data());
         if (state->baked_views.focal_over_height > 0.0f)
             state->cam.fov_y = 2.0f * atanf(0.5f / state->baked_views.focal_over_height);
@@ -546,9 +547,11 @@ static void app_init(void) {
     // Browser capture is asynchronous and requires an explicit user gesture.
     state->cam.camera_mode = false;
 #else
-    state->cam.camera_mode = true;
-    sapp_lock_mouse(true);
-    ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NoMouse;
+    state->cam.camera_mode = !state->baked_views.follow_reference;
+    if (state->cam.camera_mode) {
+        sapp_lock_mouse(true);
+        ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NoMouse;
+    }
 #endif
 
     state->refview_max_alpha = 0.5f;
@@ -1298,6 +1301,8 @@ static void app_frame(void) {
     if (state->scene.animation) {
         float ui = ImGui::GetStyle().FontScaleDpi;
         if (ui < 1.0f) ui = 1.0f;
+        if (state->baked_views.follow_reference && sargs_boolean("reference_camera"))
+            ImGui::SetNextWindowCollapsed(true, ImGuiCond_Once);
         ImGui::SetNextWindowPos(ImVec2(12.0f * ui, 12.0f * ui), ImGuiCond_Once);
         ImGui::SetNextWindowSize(ImVec2(std::min(460.0f * ui, ImGui::GetIO().DisplaySize.x - 24.0f * ui),
             std::min(650.0f * ui, ImGui::GetIO().DisplaySize.y - 24.0f * ui)), ImGuiCond_Once);
@@ -1992,7 +1997,7 @@ static void app_cleanup(void) {
     if (sargs_isvalid()) sargs_shutdown();
 }
 
-sapp_desc sokol_main(int argc, char* argv[]) {
+static sapp_desc app_desc(int argc, char* argv[], int width, int height) {
     g_argc = argc;
     g_argv = argv;
 
@@ -2001,12 +2006,24 @@ sapp_desc sokol_main(int argc, char* argv[]) {
     desc.frame_cb = app_frame;
     desc.cleanup_cb = app_cleanup;
     desc.event_cb = app_event;
-    desc.width = 1280;
-    desc.height = 720;
+    desc.width = width;
+    desc.height = height;
+    for (int i = 1; i < argc; ++i) {
+        int* dimension = !strncmp(argv[i], "width=", 6) ? &desc.width :
+                         !strncmp(argv[i], "height=", 7) ? &desc.height : nullptr;
+        if (!dimension) continue;
+        char* end;
+        long value = strtol(strchr(argv[i], '=') + 1, &end, 10);
+        if (!*end && value > 0 && value <= 16384) *dimension = int(value);
+    }
     desc.sample_count = 1;
     desc.swap_interval = 0; // native only; the web loop follows requestAnimationFrame
     desc.window_title = "gsplat";
     desc.logger.func = slog_func;
     desc.html5.canvas_selector = "#canvas";
     return desc;
+}
+
+sapp_desc sokol_main(int argc, char* argv[]) {
+    return app_desc(argc, argv, 1280, 720);
 }

@@ -216,14 +216,9 @@ static void measure_frame() {
 }
 
 extern "C" sapp_desc sokol_main(int argc, char** argv) {
-    sapp_desc desc = gsplat_interactive_main(argc, argv);
+    sapp_desc desc = app_desc(argc, argv, 1920, 1080);
     desc.init_cb = measure_init;
     desc.frame_cb = measure_frame;
-    desc.width = 1920; desc.height = 1080;
-    for (int i = 1; i < argc; ++i) {
-        if (!strncmp(argv[i], "width=", 6)) desc.width = atoi(argv[i]+6);
-        if (!strncmp(argv[i], "height=", 7)) desc.height = atoi(argv[i]+7);
-    }
     requested_width = desc.width; requested_height = desc.height;
     desc.window_title = "GSAnim validation";
     return desc;
