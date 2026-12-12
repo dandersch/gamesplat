@@ -107,6 +107,12 @@ static void measure_frame() {
         if (g_state->scene.animation && frame_number < 4)
             g_state->scene.animation->playback_time += frame_number * .5;
     }
+    if (frame_number == 1 && sargs_exists("resize_gps")) {
+        auto& r = g_state->renderer;
+        assert(renderer_set_gps_work_budget(&r, 2u * 1024u * 1024u));
+        assert(!r.gps_gpu.work_stats_valid && !r.stochastic_sample_count);
+        assert(sg_query_buffer_size(r.gps_gpu.point_work_buffer) == 8 * 1024 * 1024);
+    }
     const double prior_time = g_state->renderer.animation_time;
     app_frame();
     if (g_state->scene.animation && g_state->scene.animation->version == 3 &&
@@ -145,6 +151,12 @@ static void measure_frame() {
         const uint32_t groups = (std::min(words[0], gps.max_work_items) + 255u) / 256u;
         assert(words[2] <= 65535 && words[3] > 0 && words[3] <= 65535 && words[4] == 1);
         assert(words[2] * words[3] >= groups && words[2] * words[3] - groups < words[3]);
+        if (sargs_exists("resize_gps")) {
+            // Finish only after measurement, then poll the post-resize copy.
+            gps_update_work_stats(&g_state->renderer.gps_gpu, false);
+            assert(gps.work_stats_valid && gps.requested_work_items == words[0]);
+            assert(gps.work_budget_exhausted == (words[1] != 0));
+        }
         printf("GPS requested=%u clipped=%u samples=%u\n", words[0], words[1], r.stochastic_sample_count);
     }
     const char* capture = sargs_value("capture");

@@ -67,10 +67,13 @@ class GPSRenderTests(unittest.TestCase):
                 self.assertLess(error, 1e-6)
 
     def test_clipped_work(self):
-        stats, image = self.render([(1, 1, RED)] * 128, frames=2)
+        rows = [(1, 1, RED)] * 128
+        stats, image = self.render(rows, frames=2)
         self.assertGreater(stats[0], 1024 * 1024)
         self.assertEqual(stats[1:], (1, 2))
         self.assertEqual(image[len(image) // 2], (1, 0, 0, 1))
+        resized, _ = self.render(rows, frames=3, extra=['resize_gps=1'])
+        self.assertEqual(resized, (stats[0], 0, 2))
 
 
 if __name__ == '__main__':

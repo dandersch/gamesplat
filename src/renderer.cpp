@@ -1105,7 +1105,11 @@ bool renderer_set_gps_work_budget(Renderer* r, uint32_t max_work_items) {
     gps->max_work_items = max_work_items;
     r->gps_max_work_items = max_work_items;
     gps->work_stats_valid = false;
+#if defined(SOKOL_GLCORE)
+    if (gps->work_stats_fence) glDeleteSync(static_cast<GLsync>(gps->work_stats_fence));
+    gps->work_stats_fence = nullptr;
     gps->work_stats_elapsed = 0.0f;
+#endif
     renderer_reset_stochastic_accumulation(r);
     return true;
 }
@@ -1330,6 +1334,10 @@ static void renderer_destroy_stochastic_targets(Renderer* r) {
 }
 
 static void gps_gpu_release(GaussianPointSplatGpu* gps) {
+#if defined(SOKOL_GLCORE)
+    if (gps->work_stats_fence) glDeleteSync(static_cast<GLsync>(gps->work_stats_fence));
+    if (gps->work_stats_buffer) glDeleteBuffers(1, &gps->work_stats_buffer);
+#endif
     sg_destroy_view(gps->winner_buffer_view);
     sg_destroy_buffer(gps->winner_buffer);
     if (gps->point_offset_buffer_view.id) sg_destroy_view(gps->point_offset_buffer_view);
@@ -1905,6 +1913,47 @@ static void renderer_sort_gaussians_gpu(Renderer* r) {
     }
 }
 
+#if defined(SOKOL_GLCORE)
+// The live counter may already be in use by the next frame. Read a snapshot
+// instead, only after its fence signals, and never wait for it on the CPU.
+static void gps_update_work_stats(GaussianPointSplatGpu* gps, bool rebuilt) {
+    gps->work_stats_dirty |= rebuilt;
+    gps->work_stats_elapsed += (float)sapp_frame_duration();
+    uint32_t stats[2];
+    if (gps->work_stats_fence) {
+        GLsync fence = static_cast<GLsync>(gps->work_stats_fence);
+        GLenum status = glClientWaitSync(fence, 0, 0);
+        if (status == GL_TIMEOUT_EXPIRED) return;
+        glDeleteSync(fence);
+        gps->work_stats_fence = nullptr;
+        if (status == GL_WAIT_FAILED) return;
+        glBindBuffer(GL_COPY_READ_BUFFER, gps->work_stats_buffer);
+        glGetBufferSubData(GL_COPY_READ_BUFFER, 0, sizeof(stats), stats);
+        glBindBuffer(GL_COPY_READ_BUFFER, 0);
+        gps->requested_work_items = stats[0];
+        gps->work_budget_exhausted = stats[1] != 0;
+        gps->work_stats_valid = true;
+    }
+    if (!gps->work_stats_dirty || (gps->work_stats_valid && gps->work_stats_elapsed < 0.5f)) return;
+    if (!gps->work_stats_buffer) {
+        glGenBuffers(1, &gps->work_stats_buffer);
+        glBindBuffer(GL_COPY_WRITE_BUFFER, gps->work_stats_buffer);
+        glBufferData(GL_COPY_WRITE_BUFFER, sizeof(stats), nullptr, GL_STREAM_READ);
+    } else {
+        glBindBuffer(GL_COPY_WRITE_BUFFER, gps->work_stats_buffer);
+    }
+    const auto info = sg_gl_query_buffer_info(gps->point_offset_buffer);
+    glBindBuffer(GL_COPY_READ_BUFFER, info.buf[info.active_slot]);
+    glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+    glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, sizeof(stats));
+    glBindBuffer(GL_COPY_READ_BUFFER, 0);
+    glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+    gps->work_stats_fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gps->work_stats_dirty = false;
+    gps->work_stats_elapsed = 0.0f;
+}
+#endif
+
 static bool renderer_draw_gps_sample(Renderer* r, const GaussianScene* scene, const CameraUniforms* cam,
                                      bool rebuild_work) {
     GaussianPointSplatGpu* gps = &r->gps_gpu;
@@ -1989,22 +2038,7 @@ static bool renderer_draw_gps_sample(Renderer* r, const GaussianScene* scene, co
         }
 
 #if defined(SOKOL_GLCORE)
-        // Read at most twice per second: synchronous GL readback can stall.
-        gps->work_stats_elapsed += (float)sapp_frame_duration();
-        if (!gps->work_stats_valid || gps->work_stats_elapsed >= 0.5f) {
-            const sg_gl_buffer_info info = sg_gl_query_buffer_info(gps->point_offset_buffer);
-            GLint previous_buffer = 0;
-            glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING, &previous_buffer);
-            glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
-            glBindBuffer(GL_SHADER_STORAGE_BUFFER, info.buf[info.active_slot]);
-            uint32_t stats[2] = {};
-            glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(stats), stats);
-            glBindBuffer(GL_SHADER_STORAGE_BUFFER, (GLuint)previous_buffer);
-            gps->requested_work_items = stats[0];
-            gps->work_budget_exhausted = stats[1] != 0;
-            gps->work_stats_valid = true;
-            gps->work_stats_elapsed = 0.0f;
-        }
+        gps_update_work_stats(gps, rebuild_work);
 #endif
         PROFILE("gps splat") {
         PROFILE_GPU("gps splat") {

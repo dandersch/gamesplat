@@ -96,7 +96,12 @@ struct GaussianPointSplatGpu {
     uint32_t  supersample_factor;
     uint32_t  max_work_items;
     uint32_t  requested_work_items;
+#if defined(SOKOL_GLCORE)
+    uint32_t  work_stats_buffer;
+    void*     work_stats_fence;
     float     work_stats_elapsed;
+    bool      work_stats_dirty;
+#endif
     bool      work_stats_valid;
     bool      work_budget_exhausted;
 };
