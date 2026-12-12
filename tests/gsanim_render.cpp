@@ -4,6 +4,8 @@
 #include "src/main.cpp"
 #undef sokol_main
 #include <cassert>
+#include <filesystem>
+#include <fstream>
 #include <X11/Xresource.h>
 
 // Fixed-pixel captures must not inherit desktop Xft scaling: Sokol rounds
@@ -31,6 +33,60 @@ static int frame_number, capture_frames;
 static int requested_width = 1920, requested_height = 1080;
 static GLint initial_free_kb;
 static bool memory_supported;
+static std::vector<double> sequence_times;
+
+static void init_sequence() {
+    const char* dir = sargs_value("sequence");
+    const char* path = sargs_value("times");
+    auto& views = g_state->baked_views;
+    if (!*dir || !*path || !sargs_exists("baked_views") || views.poses.empty() ||
+        g_state->renderer.splat_render_mode != SplatRenderMode::AlphaBlendSorted) {
+        fprintf(stderr, "Sequence capture requires sequence=DIR times=FILE baked_views=FILE render_mode=alpha\n");
+        exit(1);
+    }
+    std::ifstream input(path);
+    if (!input) { fprintf(stderr, "Cannot open times file: %s\n", path); exit(1); }
+    std::string line;
+    while (std::getline(input, line)) {
+        char* end;
+        double seconds = strtod(line.c_str(), &end);
+        if (end == line.c_str() || !std::isfinite(seconds) ||
+            line.find_first_not_of(" \t\r", end-line.c_str()) != std::string::npos) {
+            fprintf(stderr, "%s:%zu: expected one finite time in seconds\n", path, sequence_times.size()+1);
+            exit(1);
+        }
+        sequence_times.push_back(seconds);
+    }
+    if (input.bad() || sequence_times.size() != views.poses.size()) {
+        fprintf(stderr, "Expected one time per camera pose: got %zu times for %zu poses\n",
+                sequence_times.size(), views.poses.size());
+        exit(1);
+    }
+    std::error_code error;
+    std::filesystem::create_directories(dir, error);
+    if (error) { fprintf(stderr, "Cannot create %s: %s\n", dir, error.message().c_str()); exit(1); }
+    views.follow_reference = true;
+    views.transition = false;
+    ImGui::GetStyle().Alpha = 0;
+    if (auto* animation = g_state->scene.animation) {
+        animation->playing = false;
+        animation->selected_state = -1;
+    }
+}
+
+static void capture_ppm(const std::filesystem::path& path) {
+    int w = sapp_width(), h = sapp_height();
+    std::vector<unsigned char> pixels(size_t(w)*h*3);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
+    if (glGetError() != GL_NO_ERROR) { fprintf(stderr, "Framebuffer read failed: %s\n", path.c_str()); exit(1); }
+    std::ofstream out(path, std::ios::binary);
+    out << "P6\n" << w << ' ' << h << "\n255\n";
+    for (int y = h-1; y >= 0; --y)
+        out.write(reinterpret_cast<const char*>(pixels.data()+size_t(y)*w*3), w*3);
+    out.close();
+    if (!out) { fprintf(stderr, "Cannot write capture: %s\n", path.c_str()); exit(1); }
+}
 
 static void measure_init() {
     memory_supported = gl_has_extension("GL_NVX_gpu_memory_info");
@@ -61,6 +117,7 @@ static void measure_init() {
         camera_update(&g_state->cam, keys, 0, 0, float(atof(sargs_value("fly_forward"))));
     }
     sapp_lock_mouse(false);
+    if (sargs_exists("sequence") || sargs_exists("times")) init_sequence();
     started = previous = now_seconds();
     fprintf(stderr, "GPU=%s resolution=%dx%d vsync=off warmup=%.3f interval=%.3f\n",
         glGetString(GL_RENDERER), sapp_width(), sapp_height(), warmup, interval);
@@ -81,6 +138,17 @@ static void measure_frame() {
     if (!frame_number) {
         started = previous = begin; elapsed = 0;
         fprintf(stderr, "Measured framebuffer=%dx%d\n", sapp_width(), sapp_height());
+    }
+    if (!sequence_times.empty()) {
+        g_state->baked_views.selected = float(frame_number);
+        if (auto* animation = g_state->scene.animation)
+            animation->playback_time = sequence_times[frame_number];
+        app_frame();
+        char name[32];
+        snprintf(name, sizeof(name), "%04d.ppm", frame_number);
+        capture_ppm(std::filesystem::path(sargs_value("sequence")) / name);
+        if (size_t(++frame_number) == sequence_times.size()) sapp_quit();
+        return;
     }
     bool record = !capture_frames && elapsed >= warmup;
     GLuint query = 0;
@@ -160,16 +228,7 @@ static void measure_frame() {
         printf("GPS requested=%u clipped=%u samples=%u\n", words[0], words[1], r.stochastic_sample_count);
     }
     const char* capture = sargs_value("capture");
-    if (capture[0]) {
-        int w = sapp_width(), h = sapp_height();
-        std::vector<unsigned char> pixels(size_t(w)*h*3);
-        glPixelStorei(GL_PACK_ALIGNMENT, 1);
-        glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
-        FILE* f = fopen(capture, "wb"); assert(f);
-        fprintf(f, "P6\n%d %d\n255\n", w, h);
-        for (int y = h-1; y >= 0; --y) assert(fwrite(pixels.data()+size_t(y)*w*3, 1, size_t(w)*3, f) == size_t(w)*3);
-        fclose(f);
-    }
+    if (capture[0]) capture_ppm(capture);
     const char* linear_capture = sargs_value("linear_capture");
     if (linear_capture[0]) {
         int w = sapp_width(), h = sapp_height();

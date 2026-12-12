@@ -46,13 +46,15 @@ class MotionTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name) / 'scene.gsanim'
 
+    def harness(self, *args):
+        return subprocess.run(['bash', 'tests/render_gsanim.sh', f'ply={self.path}', 'width=161',
+                               'height=121', *args], cwd=ROOT, capture_output=True, text=True, timeout=60,
+                              env=dict(os.environ, MESA_EXTENSION_OVERRIDE='-GL_NVX_gpu_memory_info'))
+
     def render(self, t, *args, invalid=False):
         pixels = self.path.with_suffix('.raw')
         time = [] if t is None else [f'fixed_time={t}']
-        result = subprocess.run(['bash', 'tests/render_gsanim.sh', f'ply={self.path}', 'width=161',
-                                 'height=121', 'frames=2', *time, f'linear_capture={pixels}', *args],
-                                cwd=ROOT, env=dict(os.environ, MESA_EXTENSION_OVERRIDE='-GL_NVX_gpu_memory_info'),
-                                capture_output=True, text=True, timeout=60)
+        result = self.harness('frames=2', *time, f'linear_capture={pixels}', *args)
         if invalid:
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('Invalid, unsupported, or over-limit GSAnim', result.stderr)
@@ -121,6 +123,45 @@ class MotionTests(unittest.TestCase):
         self.assertNotEqual(first, self.render(0, *args, 'view=1'))
         # The second camera translates by exactly the same amount as the object.
         self.assertEqual(first, self.render(1, *args, 'view=1'))
+
+    def test_sequence(self):
+        views = self.path.with_suffix('.views.json')
+        views.write_text(json.dumps(dict(views=[dict(height=121, intrinsics=dict(fy=60.5),
+            camera_to_world=[[1, 0, 0, x], [0, 0, -1, 0], [0, 1, 0, 0], [0, 0, 0, 1]])
+            for x in [0, 0, .5, 0, 0]])))
+        base = row((0, 1, 0))
+        pack(self.path, [base], layers=[dict(scale=[.01]*3, weights=[0, 1], interpolation='step')],
+             colors=bytes([30, 0, 0]))
+        times = self.path.with_suffix('.txt')
+        args = ['render_mode=alpha', f'baked_views={views}']
+        output = self.path.parent / 'frames'
+        for bad in ['0\n', '0\n1\nnan\n2\n0', '0\n1\n2s\n2\n0']:
+            times.write_text(bad)
+            result = self.harness(*args, f'sequence={output}', f'times={times}')
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(output.exists())
+
+        seeks = [1.9999, 2, 2, -.25, 1.9999]
+        times.write_text('\n'.join(map(str, seeks)))
+        for animated in [True, False]:
+            if not animated:
+                self.path = self.path.with_suffix('.ply')
+                self.path.write_bytes(header(1) + base)
+            folder = output / self.path.stem / self.path.suffix[1:]
+            result = self.harness(*args, f'sequence={folder}', f'times={times}')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(len(list(folder.glob('*.ppm'))), len(seeks))
+            frames = []
+            for i, t in enumerate(seeks):
+                single = output / 'single.ppm'
+                result = self.harness(*args, f'view={i}', f'fixed_time={t}', 'frames=2', f'capture={single}')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                frames.append((folder / f'{i:04d}.ppm').read_bytes())
+                self.assertEqual(frames[-1], single.read_bytes())
+            self.assertEqual(frames[0] != frames[1], animated)
+            self.assertNotEqual(frames[1], frames[2])
+            self.assertEqual(frames[1], frames[3])
+            self.assertEqual(frames[0], frames[4])
 
     def test_motion_invalidates_history(self):
         tracks = [dict(kind='rigid', first=0, count=1, samples=2, pivot=[0]*3)]

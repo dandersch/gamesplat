@@ -78,6 +78,22 @@ bash tests/render_gsanim.sh ply=scene.gsanim baked_views=scene.views.json \
 the half-float render target. Despite the option name, 0.4 RGB is already
 display-referred. Neither camera nor time changes require a scene reload.
 
+For offline capture, supply one finite time in seconds per `views` entry in
+`poses.json`. Repeat a pose to hold the camera still. Times are absolute,
+so they can repeat, go backward or be negative. A static PLY ignores time
+but still requires one line per pose.
+
+```sh
+bash tests/render_gsanim.sh ply=scene.gsanim baked_views=poses.json \
+  width=768 height=480 render_mode=alpha \
+  sequence="$PWD/build/frames" times="$PWD/times.txt"
+```
+
+The harness uploads the scene once, renders one UI-free frame per line and
+writes the display RGB as `0000.ppm`, `0001.ppm`, etc. Use a fresh directory:
+matching files are overwritten and extra files from earlier runs remain.
+Sequence mode uses sorted alpha only and skips warmup and benchmarking.
+
 The ZIP contains `manifest.json`, `base.ply`, `motion.bin` and `layers.bin`.
 Keep both binaries even when one is empty. The base supplies fixed opacity
 and DC color, with zero higher SH. All tracks and layers loop independently
