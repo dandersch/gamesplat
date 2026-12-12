@@ -78,10 +78,7 @@ struct MeshGpu {
     uint32_t     submesh_count;
 };
 
-// Reserved resource bucket for the future Gaussian Point Splatting backend.
-// GPS will use compute passes rather than the current quad fragment pipeline:
-// per-Gaussian work sizing -> distributed point work -> atomic point buffer ->
-// resolved stochastic color/depth sample consumed by the existing accumulation.
+// GPS resolves directly into ping-pong history, independently of stochastic quads.
 struct GaussianPointSplatGpu {
     sg_buffer depth_key_buffer;
     sg_view   depth_key_buffer_view;
@@ -93,14 +90,9 @@ struct GaussianPointSplatGpu {
     sg_view   point_work_buffer_view;
     sg_buffer prepared_buffer;
     sg_view   prepared_buffer_view;
-    sg_image  atomic_color_depth_image;
-    sg_view   atomic_color_depth_storage_view;
-    sg_image  resolved_color_image;
-    sg_view   resolved_color_view;
-    sg_view   resolved_color_texture_view;
-    sg_image  resolved_depth_image;
-    sg_view   resolved_depth_view;
-    sg_view   resolved_depth_texture_view;
+    sg_image  resolved_color_image[2];
+    sg_view   resolved_color_view[2];
+    sg_view   resolved_color_texture_view[2];
     uint32_t  width;
     uint32_t  height;
     uint32_t  supersample_factor;

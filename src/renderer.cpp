@@ -397,13 +397,9 @@ static bool renderer_create_shader_pipelines(Renderer* r) {
         pd.primitive_type = SG_PRIMITIVETYPE_TRIANGLES;
         pd.cull_mode = SG_CULLMODE_NONE;
         pd.depth.pixel_format = SG_PIXELFORMAT_NONE;
-        pd.color_count = 2;
         pd.colors[0].pixel_format = SG_PIXELFORMAT_RGBA32F;
         pd.colors[0].blend.enabled = false;
         pd.colors[0].write_mask = SG_COLORMASK_RGBA;
-        pd.colors[1].pixel_format = SG_PIXELFORMAT_R32F;
-        pd.colors[1].blend.enabled = false;
-        pd.colors[1].write_mask = SG_COLORMASK_R;
         pd.label = "gps-resolve-pipeline";
         r->gps_resolve_pipeline = sg_make_pipeline(&pd);
     }
@@ -590,6 +586,7 @@ static bool renderer_create_shader_pipelines(Renderer* r) {
 }
 
 bool renderer_reload_shaders(Renderer* r) {
+    renderer_reset_stochastic_accumulation(r);
     renderer_destroy_shader_pipelines(r);
     bool ok = renderer_create_shader_pipelines(r);
     if (ok) LOG(INFO|RENDERER|SHADER, "Renderer shaders reloaded");
@@ -1343,14 +1340,11 @@ static void gps_gpu_release(GaussianPointSplatGpu* gps) {
     if (gps->point_work_buffer.id)      sg_destroy_buffer(gps->point_work_buffer);
     if (gps->prepared_buffer_view.id) sg_destroy_view(gps->prepared_buffer_view);
     if (gps->prepared_buffer.id)      sg_destroy_buffer(gps->prepared_buffer);
-    if (gps->atomic_color_depth_storage_view.id) sg_destroy_view(gps->atomic_color_depth_storage_view);
-    if (gps->atomic_color_depth_image.id)        sg_destroy_image(gps->atomic_color_depth_image);
-    if (gps->resolved_color_texture_view.id) sg_destroy_view(gps->resolved_color_texture_view);
-    if (gps->resolved_color_view.id)         sg_destroy_view(gps->resolved_color_view);
-    if (gps->resolved_color_image.id)        sg_destroy_image(gps->resolved_color_image);
-    if (gps->resolved_depth_texture_view.id) sg_destroy_view(gps->resolved_depth_texture_view);
-    if (gps->resolved_depth_view.id)         sg_destroy_view(gps->resolved_depth_view);
-    if (gps->resolved_depth_image.id)        sg_destroy_image(gps->resolved_depth_image);
+    for (int i = 0; i < 2; ++i) {
+        sg_destroy_view(gps->resolved_color_texture_view[i]);
+        sg_destroy_view(gps->resolved_color_view[i]);
+        sg_destroy_image(gps->resolved_color_image[i]);
+    }
     *gps = {};
 }
 
@@ -1437,7 +1431,7 @@ static bool renderer_ensure_gps_targets(Renderer* r, int width, int height) {
     if (gps->width == (uint32_t)width && gps->height == (uint32_t)height &&
         gps->supersample_factor == supersample &&
         gps->depth_key_buffer.id && gps->color_buffer.id &&
-        gps->resolved_color_image.id && gps->resolved_depth_image.id) {
+        gps->resolved_color_image[0].id && gps->resolved_color_image[1].id) {
         return true;
     }
 
@@ -1445,22 +1439,10 @@ static bool renderer_ensure_gps_targets(Renderer* r, int width, int height) {
     if (gps->depth_key_buffer.id)      sg_destroy_buffer(gps->depth_key_buffer);
     if (gps->color_buffer_view.id) sg_destroy_view(gps->color_buffer_view);
     if (gps->color_buffer.id)      sg_destroy_buffer(gps->color_buffer);
-    if (gps->resolved_color_texture_view.id) sg_destroy_view(gps->resolved_color_texture_view);
-    if (gps->resolved_color_view.id)         sg_destroy_view(gps->resolved_color_view);
-    if (gps->resolved_color_image.id)        sg_destroy_image(gps->resolved_color_image);
-    if (gps->resolved_depth_texture_view.id) sg_destroy_view(gps->resolved_depth_texture_view);
-    if (gps->resolved_depth_view.id)         sg_destroy_view(gps->resolved_depth_view);
-    if (gps->resolved_depth_image.id)        sg_destroy_image(gps->resolved_depth_image);
     gps->depth_key_buffer_view = {};
     gps->depth_key_buffer = {};
     gps->color_buffer_view = {};
     gps->color_buffer = {};
-    gps->resolved_color_texture_view = {};
-    gps->resolved_color_view = {};
-    gps->resolved_color_image = {};
-    gps->resolved_depth_texture_view = {};
-    gps->resolved_depth_view = {};
-    gps->resolved_depth_image = {};
     gps->width = 0;
     gps->height = 0;
     gps->supersample_factor = 0;
@@ -1500,24 +1482,22 @@ static bool renderer_ensure_gps_targets(Renderer* r, int width, int height) {
     color_desc.pixel_format = SG_PIXELFORMAT_RGBA32F;
     color_desc.usage.color_attachment = true;
     color_desc.label = "gps-resolved-color";
-    gps->resolved_color_image = sg_make_image(&color_desc);
-    gps->resolved_color_view = make_color_attachment_view(gps->resolved_color_image, "gps-resolved-color-att-view");
-    gps->resolved_color_texture_view = make_texture_view(gps->resolved_color_image, "gps-resolved-color-tex-view");
-
-    sg_image_desc depth_desc = color_desc;
-    depth_desc.pixel_format = SG_PIXELFORMAT_R32F;
-    depth_desc.label = "gps-resolved-depth";
-    gps->resolved_depth_image = sg_make_image(&depth_desc);
-    gps->resolved_depth_view = make_color_attachment_view(gps->resolved_depth_image, "gps-resolved-depth-att-view");
-    gps->resolved_depth_texture_view = make_texture_view(gps->resolved_depth_image, "gps-resolved-depth-tex-view");
+    for (int i = 0; i < 2; ++i) {
+        sg_destroy_view(gps->resolved_color_texture_view[i]);
+        sg_destroy_view(gps->resolved_color_view[i]);
+        sg_destroy_image(gps->resolved_color_image[i]);
+        gps->resolved_color_image[i] = sg_make_image(&color_desc);
+        gps->resolved_color_view[i] = make_color_attachment_view(gps->resolved_color_image[i], "gps-resolved-color-att-view");
+        gps->resolved_color_texture_view[i] = make_texture_view(gps->resolved_color_image[i], "gps-resolved-color-tex-view");
+        if (sg_query_view_state(gps->resolved_color_view[i]) != SG_RESOURCESTATE_VALID ||
+            sg_query_view_state(gps->resolved_color_texture_view[i]) != SG_RESOURCESTATE_VALID) return false;
+    }
 
     gps->width = (uint32_t)width;
     gps->height = (uint32_t)height;
     gps->supersample_factor = supersample;
 
-    return gps->depth_key_buffer_view.id && gps->color_buffer_view.id &&
-           gps->resolved_color_view.id && gps->resolved_color_texture_view.id &&
-           gps->resolved_depth_view.id && gps->resolved_depth_texture_view.id;
+    return gps->depth_key_buffer_view.id && gps->color_buffer_view.id;
 }
 
 static bool renderer_ensure_stochastic_targets(Renderer* r, int width, int height, bool linear_color) {
@@ -2088,25 +2068,23 @@ static bool renderer_draw_gps_sample(Renderer* r, const GaussianScene* scene, co
 
     PROFILE("gps resolve") {
     PROFILE_GPU("gps resolve") {
+    const uint32_t write_index = r->stochastic_accum_write_index;
     sg_pass pass = {};
     pass.action.colors[0].load_action = SG_LOADACTION_DONTCARE;
     pass.action.colors[0].store_action = SG_STOREACTION_STORE;
-    pass.action.colors[1].load_action = SG_LOADACTION_DONTCARE;
-    pass.action.colors[1].store_action = SG_STOREACTION_STORE;
-    pass.attachments.colors[0] = gps->resolved_color_view;
-    pass.attachments.colors[1] = gps->resolved_depth_view;
+    pass.attachments.colors[0] = gps->resolved_color_view[write_index];
     sg_begin_pass(&pass);
     sg_apply_pipeline(r->gps_resolve_pipeline);
     sg_bindings bnd = {};
     bnd.views[VIEW_GpsResolveDepthKeys] = gps->depth_key_buffer_view;
     bnd.views[VIEW_GpsResolveColors] = gps->color_buffer_view;
     bnd.views[VIEW_GpsResolveProjectedSplats] = r->projected_splat_buffer_view;
+    bnd.views[VIEW_gps_history] = gps->resolved_color_texture_view[write_index ^ 1u];
+    bnd.samplers[SMP_gps_history_smp] = r->accum_sampler;
     sg_apply_bindings(&bnd);
     GpsResolveUBO_t u = {};
-    u.viewport[0] = cam->viewport[0];
-    u.viewport[1] = cam->viewport[1];
-    u.gps_viewport[0] = (float)gps_width;
-    u.gps_viewport[1] = (float)gps_height;
+    u.gps_width = (int)gps_width;
+    u.sample_count = r->stochastic_accumulation_enabled ? (float)(r->stochastic_sample_count + 1u) : 1.0f;
     u.supersample_factor = (int)supersample;
     u.background = r->black_background || scene->animation ? 0.0f : 0.1f;
     u.linear_color = scene->animation && scene->animation->version == 3;
@@ -2207,8 +2185,7 @@ void renderer_draw_frame(Renderer* r, GaussianScene* scene, const CameraUniforms
     const bool scene_matches_display = win_w == sapp_width() && win_h == sapp_height();
 
     if (gps) {
-        if (!r->gps_capabilities.compute || !renderer_ensure_stochastic_targets(r, win_w, win_h, linear_layers) ||
-            !renderer_ensure_gps_targets(r, win_w, win_h)) {
+        if (!r->gps_capabilities.compute || !renderer_ensure_gps_targets(r, win_w, win_h)) {
             LOG(ERROR|RENDERER|RESOURCE, "Failed to create GPS prototype targets");
             return;
         }
@@ -2223,57 +2200,9 @@ void renderer_draw_frame(Renderer* r, GaussianScene* scene, const CameraUniforms
         r->stochastic_prev_cam_valid = true;
         r->stochastic_prev_effect_valid = splat_effect != nullptr;
 
-        if (!r->stochastic_accumulation_enabled) {
-            r->stochastic_sample_count = 0;
-
-            sg_pass pass = {};
-            pass.action.colors[0].load_action = SG_LOADACTION_CLEAR;
-            pass.action.colors[0].store_action = SG_STOREACTION_STORE;
-            pass.action.colors[0].clear_value = background;
-            pass.swapchain = sglue_swapchain();
-
-            sg_begin_pass(&pass);
-            renderer_display_appearance(r, scene, r->gps_gpu.resolved_color_texture_view);
-            PROFILE("render imgui pass") {
-            PROFILE_GPU("imgui pass") {
-            simgui_render();
-            }
-            }
-            sg_end_pass();
-            PROFILE("render commit") {
-            sg_commit();
-            PROFILE_GPU_COLLECT();
-            }
-            return;
-        }
-
-        uint32_t write_index = r->stochastic_accum_write_index & 1u;
-        uint32_t read_index = (write_index + 1u) & 1u;
-        uint32_t next_sample_count = r->stochastic_sample_count + 1u;
-
-        sg_pass accum_pass = {};
-        accum_pass.action.colors[0].load_action = (next_sample_count == 1u) ? SG_LOADACTION_CLEAR : SG_LOADACTION_DONTCARE;
-        accum_pass.action.colors[0].store_action = SG_STOREACTION_STORE;
-        accum_pass.action.colors[0].clear_value = background;
-        accum_pass.attachments.colors[0] = r->stochastic_accum_color_views[write_index];
-        sg_begin_pass(&accum_pass);
-        sg_apply_pipeline(r->accum_pipeline);
-        sg_bindings accum_bnd = {};
-        accum_bnd.views[VIEW_sample_tex] = r->gps_gpu.resolved_color_texture_view;
-        accum_bnd.samplers[SMP_sample_smp] = r->accum_sampler;
-        accum_bnd.views[VIEW_history_tex] = (next_sample_count == 1u)
-            ? r->gps_gpu.resolved_color_texture_view
-            : r->stochastic_accum_texture_views[read_index];
-        accum_bnd.samplers[SMP_history_smp] = r->accum_sampler;
-        sg_apply_bindings(&accum_bnd);
-        AccumUBO_t accum_ubo = {};
-        accum_ubo.sample_count = (float)next_sample_count;
-        sg_apply_uniforms(UB_AccumUBO, SG_RANGE_REF(accum_ubo));
-        sg_draw(0, 3, 1);
-        sg_end_pass();
-
-        r->stochastic_sample_count = next_sample_count;
-        r->stochastic_accum_write_index = (write_index + 1u) & 1u;
+        const uint32_t write_index = r->stochastic_accum_write_index;
+        r->stochastic_sample_count = r->stochastic_accumulation_enabled ? r->stochastic_sample_count + 1u : 0u;
+        r->stochastic_accum_write_index ^= 1u;
 
         sg_pass pass = {};
         pass.action.colors[0].load_action = SG_LOADACTION_CLEAR;
@@ -2282,7 +2211,7 @@ void renderer_draw_frame(Renderer* r, GaussianScene* scene, const CameraUniforms
         pass.swapchain = sglue_swapchain();
 
         sg_begin_pass(&pass);
-        renderer_display_appearance(r, scene, r->stochastic_accum_texture_views[write_index]);
+        renderer_display_appearance(r, scene, r->gps_gpu.resolved_color_texture_view[write_index]);
         PROFILE("render imgui pass") {
         PROFILE_GPU("imgui pass") {
         simgui_render();

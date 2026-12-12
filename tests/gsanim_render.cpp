@@ -147,12 +147,11 @@ static void measure_frame() {
         std::vector<float> pixels(size_t(w)*h*4);
         const auto& r = g_state->renderer;
         sg_image target = r.appearance_image;
-        if (r.splat_render_mode != SplatRenderMode::AlphaBlendSorted) {
-            target = r.stochastic_accumulation_enabled ||
-                (r.splat_render_mode == SplatRenderMode::StochasticSplats && r.stochastic_taa_enabled)
-                ? r.stochastic_accum_images[(r.stochastic_accum_write_index + 1u) & 1u]
-                : r.splat_render_mode == SplatRenderMode::GaussianPointSplatting
-                    ? r.gps_gpu.resolved_color_image : r.stochastic_sample_image;
+        if (r.splat_render_mode == SplatRenderMode::GaussianPointSplatting) {
+            target = r.gps_gpu.resolved_color_image[r.stochastic_accum_write_index ^ 1u];
+        } else if (r.splat_render_mode == SplatRenderMode::StochasticSplats) {
+            target = r.stochastic_accumulation_enabled || r.stochastic_taa_enabled
+                ? r.stochastic_accum_images[r.stochastic_accum_write_index ^ 1u] : r.stochastic_sample_image;
         }
         sg_gl_image_info image = sg_gl_query_image_info(target);
         glBindTexture(GL_TEXTURE_2D, image.tex[image.active_slot]);

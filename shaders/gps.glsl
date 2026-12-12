@@ -302,11 +302,8 @@ void main() {
 @program gps_splat gps_splat_cs
 
 @vs gps_resolve_vs
-out vec2 uv;
-
 void main() {
     vec2 pos = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
-    uv = pos;
     gl_Position = vec4(pos * 2.0 - 1.0, 0.0, 1.0);
 }
 @end
@@ -317,13 +314,17 @@ struct GpsResolveUIntData {
 };
 
 layout(binding = 0) uniform GpsResolveUBO {
-    vec2 viewport;
-    vec2 gps_viewport;
+    int gps_width;
     int supersample_factor;
     float background;
     int linear_color;
-    float resolve_pad2;
+    float sample_count;
 };
+
+@image_sample_type gps_history unfilterable_float
+layout(binding = 3) uniform texture2D gps_history;
+@sampler_type gps_history_smp nonfiltering
+layout(binding = 0) uniform sampler gps_history_smp;
 
 layout(binding = 0) readonly buffer GpsResolveDepthKeys {
     GpsResolveUIntData gps_depth_keys[];
@@ -343,9 +344,7 @@ layout(binding = 2) readonly buffer GpsResolveProjectedSplats {
     GpsResolveProjectedData projected_splats[];
 };
 
-in vec2 uv;
 layout(location = 0) out vec4 out_color;
-layout(location = 1) out vec4 out_depth;
 
 vec3 unpack_rgb8(uint packed) {
     return vec3(
@@ -357,21 +356,18 @@ vec3 unpack_rgb8(uint packed) {
 
 void main() {
     ivec2 pixel = ivec2(gl_FragCoord.xy);
-    ivec2 gps_extent = ivec2(gps_viewport);
     int ss = clamp(supersample_factor, 1, 4);
     ivec2 base = pixel * ss;
 
     vec3 premul_color_sum = vec3(0.0);
     float coverage_count = 0.0;
-    uint min_depth_key = 0xFFFFFFFFu;
 
     for (int y = 0; y < 4; ++y) {
         if (y >= ss) break;
         for (int x = 0; x < 4; ++x) {
             if (x >= ss) break;
             ivec2 sp = base + ivec2(x, y);
-            if (sp.x >= gps_extent.x || sp.y >= gps_extent.y) continue;
-            uint idx = uint(sp.y * gps_extent.x + sp.x);
+            uint idx = uint(sp.y * gps_width + sp.x);
             uint depth_key = gps_depth_keys[idx].count;
             if (depth_key != 0xFFFFFFFFu) {
                 uint payload = gps_colors[idx].count;
@@ -381,21 +377,18 @@ void main() {
                     premul_color_sum += unpack_rgb8(payload);
                 }
                 coverage_count += 1.0;
-                min_depth_key = min(min_depth_key, depth_key);
             }
         }
     }
 
-    if (coverage_count <= 0.0) {
-        out_color = vec4(vec3(background), 0.0);
-        out_depth = vec4(1.0, 0.0, 0.0, 0.0);
-        return;
+    vec4 current = coverage_count > 0.0
+        ? vec4(premul_color_sum, coverage_count) / float(ss * ss)
+        : vec4(vec3(background), 0.0);
+    if (sample_count > 1.0) {
+        vec4 history = texelFetch(sampler2D(gps_history, gps_history_smp), pixel, 0);
+        current = history + (current - history) / sample_count;
     }
-
-    float subpixel_count = float(ss * ss);
-    float coverage = coverage_count / subpixel_count;
-    out_color = vec4(premul_color_sum / subpixel_count, coverage);
-    out_depth = vec4(float(min_depth_key) / 4294967294.0, 0.0, 0.0, 0.0);
+    out_color = current;
 }
 @end
 
