@@ -1788,6 +1788,7 @@ static void renderer_cull_gaussians_gpu(Renderer* r, GaussianScene* scene, const
     u.clip_z_01 = cam->clip_z_01;
     u.collect_stats = r->splat_diagnostics_enabled ? 1 : 0;
     u.sort_by_depth = r->splat_render_mode == SplatRenderMode::AlphaBlendSorted;
+    u.point_splatting = r->splat_render_mode == SplatRenderMode::GaussianPointSplatting;
     u.sh_degree = r->sh_degree;
     u.sh_lod_distance = r->sh_lod_distance;
     SplatEffectUBO_t effect_ubo = {};

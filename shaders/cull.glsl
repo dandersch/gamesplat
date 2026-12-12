@@ -29,6 +29,7 @@ layout(binding = 0) uniform CullUBO {
     float clip_z_01;
     int collect_stats;
     int sort_by_depth;
+    int point_splatting;
     // Max SH degree to evaluate (0..3). Lower degrees skip the corresponding
     // sh_rest fetches and basis-term ALU in the cull shader.
     int sh_degree;
@@ -284,6 +285,17 @@ void main() {
 
     float radius_x = ceil(3.0 * sqrt(a));
     float radius_y = ceil(3.0 * sqrt(c));
+
+    if (point_splatting != 0) {
+        // GPS clamps the radial log argument to 1e-7, so every point lies
+        // within 5.68 sigma. Allow six, plus the additional 0.3 variance in
+        // expansion (6 * sqrt(0.3)) and half a pixel of rounding.
+        vec2 reach = 2.0 * vec2(radius_x, radius_y) + 4.0;
+        if (any(greaterThan(abs(raster_center_px - viewport * 0.5), viewport * 0.5 + reach))) {
+            output_splat_ids[idx].count = 0xFFFFFFFFu;
+            return;
+        }
+    }
 
     if (collect_stats != 0) {
         float quad_area = max(0.0, 4.0 * radius_x * radius_y);
