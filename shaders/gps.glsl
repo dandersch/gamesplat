@@ -11,8 +11,7 @@ struct GpsUIntData {
 layout(binding = 0) uniform GpsClearUBO {
     int pixel_count;
     int pixels_per_row;
-    float clear_pad0;
-    float clear_pad1;
+    int reset_work;
 };
 
 layout(binding = 0) buffer GpsClearDepthKeys {
@@ -32,7 +31,7 @@ layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 void main() {
     uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * uint(pixels_per_row);
     if (idx >= uint(pixel_count)) return;
-    if (idx == 0u) {
+    if (idx == 0u && reset_work != 0) {
         work_count[0].count = 0u;
         work_count[1].count = 0u;
     }

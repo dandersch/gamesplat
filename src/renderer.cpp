@@ -1972,7 +1972,8 @@ static void renderer_sort_gaussians_gpu(Renderer* r) {
     }
 }
 
-static bool renderer_draw_gps_sample(Renderer* r, const GaussianScene* scene, const CameraUniforms* cam) {
+static bool renderer_draw_gps_sample(Renderer* r, const GaussianScene* scene, const CameraUniforms* cam,
+                                     bool rebuild_work) {
     GaussianPointSplatGpu* gps = &r->gps_gpu;
     uint32_t max_work_items = gps->max_work_items;
     if (max_work_items < 1u) max_work_items = 1u;
@@ -2005,6 +2006,7 @@ static bool renderer_draw_gps_sample(Renderer* r, const GaussianScene* scene, co
         sg_apply_bindings(&bnd);
         GpsClearUBO_t u = {};
         u.pixel_count = (int)pixel_count;
+        u.reset_work = rebuild_work;
         uint64_t clear_group_count = ((uint64_t)pixel_count + 255u) / 256u;
         uint32_t clear_groups_x = clear_group_count < 65535u ? (uint32_t)clear_group_count : 65535u;
         uint32_t clear_groups_y = (uint32_t)((clear_group_count + clear_groups_x - 1u) / clear_groups_x);
@@ -2019,7 +2021,7 @@ static bool renderer_draw_gps_sample(Renderer* r, const GaussianScene* scene, co
     clear_gps_buffers();
 
     if (scene->gaussian_count > 0) {
-        {
+        if (rebuild_work) {
             PROFILE("gps expand") {
             PROFILE_GPU("gps expand") {
             sg_pass pass = {};
@@ -2193,7 +2195,15 @@ void renderer_draw_frame(Renderer* r, GaussianScene* scene, const CameraUniforms
     const bool stochastic = r->splat_render_mode == SplatRenderMode::StochasticSplats;
     const bool gps = r->splat_render_mode == SplatRenderMode::GaussianPointSplatting;
 
-    if (scene->gaussian_count > 0) {
+    // Only the RNG seed changes between samples of a stationary scene. The
+    // same resets that discard history (SH, budget, animation, mode, resize)
+    // also invalidate the projected data, prepared ranges and dispatch count.
+    if (gps && r->stochastic_prev_cam_valid &&
+        (memcmp(&r->stochastic_prev_cam, cam, sizeof(*cam)) != 0 || splat_effect || r->stochastic_prev_effect_valid)) {
+        renderer_reset_stochastic_accumulation(r);
+    }
+    const bool rebuild_work = !gps || !r->stochastic_prev_cam_valid || r->splat_diagnostics_enabled;
+    if (scene->gaussian_count > 0 && rebuild_work) {
         PROFILE("gaussian gpu cull/project") {
         PROFILE_GPU("gaussian gpu cull/project") {
         renderer_cull_gaussians_gpu(r, scene, cam, scene->animation ? NULL : splat_effect);
@@ -2232,17 +2242,15 @@ void renderer_draw_frame(Renderer* r, GaussianScene* scene, const CameraUniforms
             return;
         }
 
-        if (r->stochastic_prev_cam_valid && memcmp(&r->stochastic_prev_cam, cam, sizeof(*cam)) != 0) {
-            renderer_reset_stochastic_accumulation(r);
-        }
-        memcpy(&r->stochastic_prev_cam, cam, sizeof(*cam));
-        r->stochastic_prev_cam_valid = true;
         r->stochastic_frame_seed++;
 
-        if (!renderer_draw_gps_sample(r, scene, cam)) {
+        if (!renderer_draw_gps_sample(r, scene, cam, rebuild_work)) {
             LOG(ERROR|RENDERER|RESOURCE, "Failed to draw GPS prototype sample");
             return;
         }
+        memcpy(&r->stochastic_prev_cam, cam, sizeof(*cam));
+        r->stochastic_prev_cam_valid = true;
+        r->stochastic_prev_effect_valid = splat_effect != nullptr;
 
         if (!r->stochastic_accumulation_enabled) {
             r->stochastic_sample_count = 0;
