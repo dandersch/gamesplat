@@ -28,6 +28,7 @@ layout(binding = 0) uniform CullUBO {
     float clip_y_sign;
     float clip_z_01;
     int collect_stats;
+    int sort_by_depth;
     // Max SH degree to evaluate (0..3). Lower degrees skip the corresponding
     // sh_rest fetches and basis-term ALU in the cull shader.
     int sh_degree;
@@ -56,10 +57,6 @@ layout(binding = 2) buffer OutputDepthKeys {
 
 layout(binding = 3) buffer ProjectedSplats {
     CullProjectedSplatData projected_splats[];
-};
-
-layout(binding = 4) buffer VisibleCount {
-    UIntData visible_count[];
 };
 
 layout(binding = 5) buffer SplatDiagnostics {
@@ -219,17 +216,12 @@ void main() {
         visible = abs(ndc_x) <= 1.3 && abs(ndc_y) <= 1.3;
     }
 
-    if (!visible) {
-        projected_splats[idx].color_opacity = vec4(0.0);
-        projected_splats[idx].center_radius = vec4(0.0);
-        projected_splats[idx].conic_depth = vec4(1.0, 0.0, 1.0, 1.0);
-        projected_splats[idx].covariance_det = vec4(0.0);
-        return;
+    // All consumers reject the sentinel before fetching projected data.
+    output_splat_ids[idx].count = visible ? idx : 0xFFFFFFFFu;
+    if (sort_by_depth != 0) {
+        output_depth_keys[idx].count = visible ? far_to_near_depth_key(-p_view.z) : 0xFFFFFFFFu;
     }
-
-    atomicAdd(visible_count[0].count, 1u);
-    output_splat_ids[idx].count = idx;
-    output_depth_keys[idx].count = far_to_near_depth_key(-p_view.z);
+    if (!visible) return;
 
     float qw = rot.x, qx = rot.y, qy = rot.z, qz = rot.w;
     mat3 R = mat3(
@@ -431,45 +423,15 @@ struct ResetUIntData {
     uint count;
 };
 
-layout(binding = 0) uniform ResetUBO {
-    int sort_count;
-};
-
-layout(binding = 0) buffer ResetVisibleCount {
-    ResetUIntData visible_count[];
-};
-
-layout(binding = 1) buffer ResetOutputSplatIds {
-    ResetUIntData output_splat_ids[];
-};
-
-layout(binding = 2) buffer ResetDepthKeys {
-    ResetUIntData output_depth_keys[];
-};
-
-layout(binding = 3) buffer ResetSplatDiagnostics {
+layout(binding = 0) buffer ResetSplatDiagnostics {
     ResetUIntData splat_diagnostics[];
 };
 
-layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+layout(local_size_x = 32) in;
 
 void main() {
     uint idx = gl_GlobalInvocationID.x;
-    if (idx == 0u) {
-        visible_count[0].count = 0u;
-        splat_diagnostics[0].count = 0u;
-        splat_diagnostics[1].count = 0u;
-        splat_diagnostics[2].count = 0u;
-        splat_diagnostics[3].count = 0u;
-        splat_diagnostics[4].count = 0u;
-        splat_diagnostics[5].count = 0u;
-        splat_diagnostics[6].count = 0u;
-        splat_diagnostics[7].count = 0u;
-    }
-    if (idx < uint(sort_count)) {
-        output_splat_ids[idx].count = 0xFFFFFFFFu;
-        output_depth_keys[idx].count = 0xFFFFFFFFu;
-    }
+    if (idx < 8u) splat_diagnostics[idx].count = 0u;
 }
 @end
 

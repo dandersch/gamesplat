@@ -720,7 +720,7 @@ static void renderer_release_gaussian_chunks(Renderer* r) {
 static size_t renderer_scene_buffer_bytes(uint32_t count, uint32_t work_items) {
     const size_t groups = ((size_t)count + 255u) / 256u;
     return (size_t)count * (sizeof(GpuGaussian) + 64u + 48u + 16u) + groups * 1024u +
-        (size_t)work_items * sizeof(uint32_t) + 56u;
+        (size_t)work_items * sizeof(uint32_t) + 52u;
 }
 
 // A scene cap limits total retained scene buffers; the allocation budget limits
@@ -819,14 +819,6 @@ bool renderer_upload_gaussians(Renderer* r, const GaussianScene* scene) {
     if (r->projected_splat_buffer.id) {
         sg_destroy_buffer(r->projected_splat_buffer);
         r->projected_splat_buffer = {};
-    }
-    if (r->visible_count_buffer_view.id) {
-        sg_destroy_view(r->visible_count_buffer_view);
-        r->visible_count_buffer_view = {};
-    }
-    if (r->visible_count_buffer.id) {
-        sg_destroy_buffer(r->visible_count_buffer);
-        r->visible_count_buffer = {};
     }
     if (r->splat_diagnostics_buffer_view.id) {
         sg_destroy_view(r->splat_diagnostics_buffer_view);
@@ -992,18 +984,6 @@ bool renderer_upload_gaussians(Renderer* r, const GaussianScene* scene) {
 
     bd = {};
     bd.usage.storage_buffer = true;
-    bd.size = sizeof(uint32_t);
-    bd.label = "splat-visible-count-storage-buffer";
-    r->visible_count_buffer = sg_make_buffer(&bd);
-    if (sg_query_buffer_state(r->visible_count_buffer) != SG_RESOURCESTATE_VALID) return false;
-
-    vd = {};
-    vd.storage_buffer.buffer = r->visible_count_buffer;
-    vd.label = "splat-visible-count-storage-buffer-view";
-    r->visible_count_buffer_view = sg_make_view(&vd);
-
-    bd = {};
-    bd.usage.storage_buffer = true;
     bd.size = sizeof(uint32_t) * 8u;
     bd.label = "splat-diagnostics-storage-buffer";
     r->splat_diagnostics_buffer = sg_make_buffer(&bd);
@@ -1071,7 +1051,7 @@ bool renderer_upload_gaussians(Renderer* r, const GaussianScene* scene) {
     const sg_view views[] = {
         r->depth_key_buffer_view, r->sort_temp_key_buffer_view,
         r->sort_temp_index_buffer_view, r->sort_histogram_buffer_view,
-        r->projected_splat_buffer_view, r->visible_count_buffer_view,
+        r->projected_splat_buffer_view,
         r->splat_diagnostics_buffer_view, r->unsorted_index_buffer_view,
         r->gps_gpu.point_offset_buffer_view, r->gps_gpu.point_work_buffer_view,
         r->gps_gpu.prepared_buffer_view,
@@ -1791,30 +1771,21 @@ static void renderer_cull_gaussians_gpu(Renderer* r, GaussianScene* scene, const
     if (!r->cull_pipeline.id || !r->gaussian_chunk_count ||
         !r->unsorted_index_buffer_view.id || !r->depth_key_buffer_view.id ||
         !r->projected_splat_buffer_view.id ||
-        !r->visible_count_buffer_view.id ||
         scene->gaussian_count == 0) {
         scene->visible_count = 0;
         return;
     }
 
-    {
+    if (r->splat_diagnostics_enabled) {
         sg_pass pass = {};
         pass.compute = true;
         sg_begin_pass(&pass);
         sg_apply_pipeline(r->cull_reset_pipeline);
 
         sg_bindings bnd = {};
-        bnd.views[VIEW_ResetVisibleCount] = r->visible_count_buffer_view;
-        bnd.views[VIEW_ResetOutputSplatIds] = r->unsorted_index_buffer_view;
-        bnd.views[VIEW_ResetDepthKeys] = r->depth_key_buffer_view;
         bnd.views[VIEW_ResetSplatDiagnostics] = r->splat_diagnostics_buffer_view;
         sg_apply_bindings(&bnd);
-
-        ResetUBO_t u = {};
-        u.sort_count = r->sort_capacity;
-        sg_apply_uniforms(UB_ResetUBO, SG_RANGE_REF(u));
-
-        sg_dispatch((int)((r->sort_capacity + 255u) / 256u), 1, 1);
+        sg_dispatch(1, 1, 1);
         sg_end_pass();
     }
 
@@ -1827,7 +1798,6 @@ static void renderer_cull_gaussians_gpu(Renderer* r, GaussianScene* scene, const
     bnd.views[VIEW_OutputSplatIds] = r->unsorted_index_buffer_view;
     bnd.views[VIEW_OutputDepthKeys] = r->depth_key_buffer_view;
     bnd.views[VIEW_ProjectedSplats] = r->projected_splat_buffer_view;
-    bnd.views[VIEW_VisibleCount] = r->visible_count_buffer_view;
     bnd.views[VIEW_SplatDiagnostics] = r->splat_diagnostics_buffer_view;
     bnd.views[VIEW_AnimationDeltas] = r->animation_view;
     bnd.views[VIEW_LayerWeights] = r->layer_weights_view;
@@ -1856,6 +1826,7 @@ static void renderer_cull_gaussians_gpu(Renderer* r, GaussianScene* scene, const
     u.clip_y_sign = cam->clip_y_sign;
     u.clip_z_01 = cam->clip_z_01;
     u.collect_stats = r->splat_diagnostics_enabled ? 1 : 0;
+    u.sort_by_depth = r->splat_render_mode == SplatRenderMode::AlphaBlendSorted;
     u.sh_degree = r->sh_degree;
     u.sh_lod_distance = r->sh_lod_distance;
     SplatEffectUBO_t effect_ubo = {};
@@ -2656,8 +2627,6 @@ void renderer_destroy(Renderer* r) {
     if (r->sort_histogram_buffer.id) sg_destroy_buffer(r->sort_histogram_buffer);
     if (r->projected_splat_buffer_view.id) sg_destroy_view(r->projected_splat_buffer_view);
     if (r->projected_splat_buffer.id) sg_destroy_buffer(r->projected_splat_buffer);
-    if (r->visible_count_buffer_view.id) sg_destroy_view(r->visible_count_buffer_view);
-    if (r->visible_count_buffer.id) sg_destroy_buffer(r->visible_count_buffer);
     if (r->splat_diagnostics_buffer_view.id) sg_destroy_view(r->splat_diagnostics_buffer_view);
     if (r->splat_diagnostics_buffer.id) sg_destroy_buffer(r->splat_diagnostics_buffer);
     renderer_destroy_stochastic_targets(r);

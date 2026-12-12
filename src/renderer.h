@@ -185,8 +185,6 @@ struct Renderer {
     sg_view         sort_histogram_buffer_view;
     sg_buffer       projected_splat_buffer;
     sg_view         projected_splat_buffer_view;
-    sg_buffer       visible_count_buffer;
-    sg_view         visible_count_buffer_view;
     sg_buffer       splat_diagnostics_buffer;
     sg_view         splat_diagnostics_buffer_view;
     sg_sampler      accum_sampler;
