@@ -80,6 +80,7 @@ layout(binding = 2) uniform AnimationUBO {
     float animation_weight;
     vec4 animation_scales[12];
     int layer_count;
+    int delta_stride;
 };
 
 int current_layer = -1;
@@ -122,7 +123,7 @@ float dilog(float x) {
 
 float animation_coefficient(float base, uint row, int j, int state) {
     if (state == 0) return base;
-    uint offset = (uint(state - 1) * uint(animation_count) + row) * 48u + uint(j);
+    uint offset = (uint(state - 1) * uint(animation_count) + row) * uint(delta_stride) + uint(j);
     uint word = animation_deltas[offset / 4u].count;
     int q = int((word >> ((offset % 4u) * 8u)) & 255u);
     if (q >= 128) q -= 256;
@@ -138,7 +139,7 @@ vec4 fetch_vec4(uint splat_id, int k) {
         gaussian_data[local_id].data[base + 2],
         gaussian_data[local_id].data[base + 3]
     );
-    if (animation_count > 0 && k >= 3) {
+    if (animation_count > 0 && k >= 3 && (k == 3 || delta_stride == 48)) {
         for (int c = 0; c < 4; ++c) {
             int slot = base + c;
             if (slot == 15 || slot >= 61) continue; // GPU padding, not SH

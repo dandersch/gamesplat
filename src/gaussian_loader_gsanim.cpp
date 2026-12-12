@@ -383,6 +383,28 @@ struct SDLFree { void operator()(void* p) const { SDL_free(p); } };
 struct FileClose { void operator()(FILE* p) const { fclose(p); } };
 template<typename T> using Buffer = std::unique_ptr<T, SDLFree>;
 
+// Large DC-only tracks still store 48 bytes per row on disk. miniz chunks
+// can split a row anywhere. Reject rather than discard any nonzero SH delta.
+size_t extract_dc(void* context, mz_uint64 offset, const void* data, size_t size) {
+    auto& a = *static_cast<GSAnim*>(context);
+    const auto* src = static_cast<const int8_t*>(data);
+    static const int8_t zeros[45] = {};
+    size_t channel = offset % 48;
+    if (offset + size > uint64_t(a.deltas.size()) * 12) return 0;
+    for (size_t i = 0, row = size_t(offset / 48); i < size; ++row, channel = 0) {
+        if (channel < 3) {
+            size_t n = std::min(3 - channel, size - i);
+            memcpy(&a.deltas[row*4 + channel], src+i, n);
+            i += n;
+            channel += n;
+        }
+        size_t n = std::min(48 - channel, size - i);
+        if (memcmp(src+i, zeros, n)) return 0;
+        i += n;
+    }
+    return size;
+}
+
 bool load(const char* path, GaussianScene* scene) {
     if (!path || !scene || scene->gaussians || scene->animation || scene->visible_indices || scene->visible_depths || scene->sorted_indices || scene->scratch_indices || scene->scratch_keys || scene->scratch_keys2) return false;
     // Bound the central-directory allocation as well as decompressed payloads.
@@ -430,14 +452,19 @@ bool load(const char* path, GaussianScene* scene) {
         }
     } else {
         uint64_t delta_size = uint64_t(a->state_count - 1) * a->gaussian_count * 48;
-        if (delta_size > max_deltas || stats[3].m_uncomp_size != delta_size || stats[2].m_uncomp_size != 192) return false;
+        if (stats[3].m_uncomp_size != delta_size || stats[2].m_uncomp_size != 192) return false;
+        if (delta_size > max_deltas) a->delta_stride = 4;
+        uint64_t resident = delta_size / 48 * a->delta_stride;
+        if (resident > max_deltas) return false;
         if (!extract(2, bytes)) return false;
         for (int j = 0; j < 48; ++j) {
             a->scales[j] = little_float(bytes.data() + j * 4);
             if (!std::isfinite(a->scales[j]) || a->scales[j] <= 0) return false;
         }
-        a->deltas.resize(size_t(delta_size));
-        if (!mz_zip_reader_extract_to_mem(&archive.zip, stats[3].m_file_index, a->deltas.data(), a->deltas.size(), 0)) return false;
+        a->deltas.resize(size_t(resident));
+        if (a->delta_stride == 4) {
+            if (!mz_zip_reader_extract_to_callback(&archive.zip, stats[3].m_file_index, extract_dc, a.get(), 0)) return false;
+        } else if (!mz_zip_reader_extract_to_mem(&archive.zip, stats[3].m_file_index, a->deltas.data(), a->deltas.size(), 0)) return false;
         for (int8_t q : a->deltas) if (q == -128) return false;
     }
     if (!extract(1, bytes)) return false;
@@ -463,8 +490,8 @@ bool load(const char* path, GaussianScene* scene) {
         for (int j = 0; j < 4; ++j) g.rotation[j] = v[58 + j] / norm;
         for (int k = 0; k < 15; ++k) for (int c = 0; c < 3; ++c) g.sh_rest[k*3+c] = v[9+c*15+k];
         // Finite inputs can still overflow when decoded. Validate every state.
-        for (uint32_t s = 1; a->version != 3 && s < a->state_count; ++s) for (int j = 0; j < 48; ++j) {
-            float delta = float(a->deltas[(size_t(s-1)*a->gaussian_count+i)*48+j]) * a->scales[j];
+        for (uint32_t s = 1; a->version != 3 && s < a->state_count; ++s) for (uint32_t j = 0; j < a->delta_stride; ++j) {
+            float delta = float(a->deltas[(size_t(s-1)*a->gaussian_count+i)*a->delta_stride+j]) * a->scales[j];
             if (!std::isfinite(delta) || !std::isfinite(v[6+j] + delta)) return false;
         }
     }

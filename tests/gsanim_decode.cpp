@@ -69,7 +69,8 @@ int main(int argc, char** argv) {
             for (int j = 0; j < 48; ++j) {
                 float base = j < 3 ? g.color[j] : g.sh_rest[((j-3)%15)*3+(j-3)/15];
                 auto state = [&](int s) {
-                    return s == 0 ? base : base + float(a.deltas[(size_t(s-1)*a.gaussian_count+i)*48+j]) * a.scales[j];
+                    if (s == 0 || (a.delta_stride == 4 && j >= 3)) return base;
+                    return base + float(a.deltas[(size_t(s-1)*a.gaussian_count+i)*a.delta_stride+j]) * a.scales[j];
                 };
                 coefficients[j] = (1.0f-sample.weight)*state(sample.state_a) + sample.weight*state(sample.state_b);
             }

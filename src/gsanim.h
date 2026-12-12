@@ -35,6 +35,7 @@ struct GSAnim {
     float log2_min = 0, log2_max = 0;
     // State-major, original Gaussian row order, channel-major SH; excludes state 0.
     std::vector<int8_t> deltas;
+    uint32_t delta_stride = 48; // 4 for RGB-only deltas with one padding byte.
     float scales[48] = {};
     uint32_t state_count = 0;
     uint32_t gaussian_count = 0;
@@ -52,7 +53,7 @@ struct GSAnimSample {
 };
 
 // POC limits: 1M Gaussians, 256 states/layers, 65536 keys per track,
-// 1 MiB manifest/header, 256 MiB delta/layer coefficients, 512 MiB archive.
+// 1 MiB manifest/header, 256 MiB resident delta/layer coefficients, 512 MiB archive.
 // No GPU allocation or filesystem extraction.
 // Requires an empty scene. Failure leaves it untouched; free_scene owns success.
 bool gaussian_load_gsanim(const char* path, GaussianScene* scene);

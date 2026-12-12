@@ -811,18 +811,23 @@ bool renderer_upload_gaussians(Renderer* r, const GaussianScene* scene) {
     if (!gpu_data) return false;
     sg_buffer_desc bd = {};
     sg_view_desc vd = {};
-    // Byte order is explicit so packed signed-byte fetches also work on hosts
-    // whose native uint32 representation differs from the archive.
-    std::vector<uint32_t> packed(animation_bytes / 4u, 0u);
+    // Legacy int8 rows are already word-aligned and in shader byte order on
+    // little-endian hosts. Avoid a second full copy during upload.
+    std::vector<uint32_t> packed;
+    if (scene->animation && !layers && SDL_BYTEORDER == SDL_LIL_ENDIAN) {
+        bd.data = {scene->animation->deltas.data(), animation_bytes};
+    } else {
+        packed.resize(animation_bytes / 4u);
+        bd.data = {packed.data(), animation_bytes};
+    }
     if (layers) {
         for (size_t i = 0; i < scene->animation->layer_data.size(); ++i)
             packed[i / 2u] |= uint32_t(scene->animation->layer_data[i]) << ((i % 2u) * 16u);
-    } else if (scene->animation) {
+    } else if (scene->animation && SDL_BYTEORDER != SDL_LIL_ENDIAN) {
         for (size_t i = 0; i < animation_bytes; ++i)
             packed[i / 4u] |= uint32_t(uint8_t(scene->animation->deltas[i])) << ((i % 4u) * 8u);
     }
     bd.usage.storage_buffer = true;
-    bd.data = {packed.data(), animation_bytes};
     bd.label = "gsanim-resident-appearance";
     r->animation_buffer = sg_make_buffer(&bd);
     if (sg_query_buffer_state(r->animation_buffer) != SG_RESOURCESTATE_VALID) {
@@ -1724,6 +1729,7 @@ static void renderer_cull_gaussians_gpu(Renderer* r, GaussianScene* scene, const
     AnimationUBO_t animation_ubo = {};
     if (scene->animation) {
         animation_ubo.animation_count = scene->gaussian_count;
+        animation_ubo.delta_stride = scene->animation->delta_stride;
         animation_ubo.animation_state_a = r->animation_state_a;
         animation_ubo.animation_state_b = r->animation_state_b;
         animation_ubo.animation_weight = r->animation_weight;
