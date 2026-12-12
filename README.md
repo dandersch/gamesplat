@@ -1,5 +1,5 @@
 A real-time 3D Gaussian splatting renderer that runs natively or on the web.
-Supports `.ply`, `.sog`, and experimental `.gsanim` 0.1, 0.2 and 0.3 files.
+Supports `.ply`, `.sog`, and experimental `.gsanim` versions 0.1 through 0.4.
 
 ## Amp orbs
 
@@ -57,7 +57,46 @@ with Mesa. It builds tiny PLY fixtures and checks GPU dispatch, depth ties,
 temporal averaging, clipping and work-buffer resizing without the demo asset.
 See [GPS performance notes](notes/gps-performance.md) for profiling details.
 
-## Baked appearance animation proof of concept
+## GSAnim 0.4: moving geometry and RGB layers
+
+```sh
+./build.sh
+./gsplat ply=scene.gsanim baked_views=scene.views.json reference_camera=on width=768 height=480
+```
+
+Omit `baked_views` and `reference_camera` for the free camera. Expand **Info**
+to play, pause or scrub. `anim_time=2` starts paused at two seconds. For a
+repeatable sorted-alpha capture with the second saved camera, run:
+
+```sh
+bash tests/render_gsanim.sh ply=scene.gsanim baked_views=scene.views.json \
+  view=1 width=768 height=480 render_mode=alpha fixed_time=2 frames=2 \
+  capture=build/frame.ppm linear_capture=build/frame.f32
+```
+
+`view` is zero-based. The raw capture is top-down float32 RGBA read from
+the half-float render target. Despite the option name, 0.4 RGB is already
+display-referred. Neither camera nor time changes require a scene reload.
+
+The ZIP contains `manifest.json`, `base.ply`, `motion.bin` and `layers.bin`.
+Keep both binaries even when one is empty. The base supplies fixed opacity
+and DC color, with zero higher SH. All tracks and layers loop independently
+over the same duration with uniformly spaced samples and no repeated endpoint.
+Rigid rows share a pivot transform with shortest-arc SLERP. Deform rows use
+absolute centers, shortest-arc normalized quaternion interpolation and linear
+interpolation of log scales. GameSplat applies both before projecting and
+sorting moving and static rows together. Signed RGB layers use step or linear
+weights. GameSplat adds them to decoded RGB and clamps once before blending.
+
+0.4 limits: 2,000,000 rows, 65,536 samples per track or layer, 256 layers,
+1 MiB each for manifest and PLY header, 512 MiB archive, 256 MiB each for
+motion and padded layers. All RGB layers share one GPU block at four bytes
+per Gaussian per layer. Device and scene budgets still apply. The per-frame
+upload is 12 bytes per layer plus 40 bytes per rigid track or deform row.
+Run `xvfb-run -a python3 tests/test_gsanim_motion.py` after the native build
+for generated motion, blending, wrap, invalid input and temporal history tests.
+
+## GSAnim 0.1 and 0.2: baked appearance
 
 ```sh
 ./build.sh

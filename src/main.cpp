@@ -1429,7 +1429,7 @@ static void app_frame(void) {
         if (ImGui::Checkbox("Splat diagnostics", &state->renderer.splat_diagnostics_enabled)) {
             state->renderer.splat_diagnostics.valid = false;
         }
-        {
+        if (!state->scene.animation || state->scene.animation->version != 4) {
             const char* sh_deg_labels[] = { "0 (DC only)", "1", "2", "3 (full)" };
             int sh_deg = state->renderer.sh_degree;
             if (sh_deg < 0) sh_deg = 0;
