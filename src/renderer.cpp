@@ -221,29 +221,6 @@ static bool gl_has_extension(const char* name) {
 }
 #endif
 
-static GpsCapabilities renderer_query_gps_capabilities(void) {
-    GpsCapabilities caps = {};
-    sg_features features = sg_query_features();
-    sg_limits limits = sg_query_limits();
-
-    caps.compute = features.compute;
-    caps.storage_images = limits.max_storage_image_bindings_per_stage > 0;
-
-#if defined(SOKOL_GLCORE)
-    // GPS needs 64-bit packed depth/color atomics. Sokol exposes compute and
-    // storage-image limits, but not shader-int64/64-bit atomic support, so GL
-    // backends query the relevant extensions directly. Other backends stay
-    // unsupported until their shader/codegen path is explicitly validated.
-    caps.shader_int64 = gl_has_extension("GL_ARB_gpu_shader_int64");
-    caps.atomic_min_64 = gl_has_extension("GL_NV_shader_atomic_int64") ||
-                         gl_has_extension("GL_EXT_shader_image_int64");
-#endif
-
-    caps.supported = caps.compute && caps.storage_images &&
-                     caps.shader_int64 && caps.atomic_min_64;
-    return caps;
-}
-
 static float halton(uint32_t index, uint32_t base) {
     float f = 1.0f;
     float r = 0.0f;
@@ -611,15 +588,6 @@ bool renderer_init(Renderer* r) {
     if (!renderer_create_shader_pipelines(r)) {
         return false;
     }
-
-    r->gps_capabilities = renderer_query_gps_capabilities();
-    LOG(INFO|RENDERER|INIT,
-        "GPS capabilities: compute=%d storage_images=%d shader_int64=%d atomic_min_64=%d supported=%d",
-        r->gps_capabilities.compute ? 1 : 0,
-        r->gps_capabilities.storage_images ? 1 : 0,
-        r->gps_capabilities.shader_int64 ? 1 : 0,
-        r->gps_capabilities.atomic_min_64 ? 1 : 0,
-        r->gps_capabilities.supported ? 1 : 0);
 
     // --- Samplers -------------------------------------------------------
     {
@@ -1006,6 +974,7 @@ bool renderer_upload_gaussians(Renderer* r, const GaussianScene* scene) {
     r->unsorted_index_buffer_view = sg_make_view(&vd);
 
     gps_gpu_release(&r->gps_gpu);
+    r->gps_gpu.storage_limit_bytes = (uint32_t)storage_limit;
     bd = {};
     bd.usage.storage_buffer = true;
     bd.size = sizeof(uint32_t) * 5u; // requested count, overflow flag, dispatch x/y/z
@@ -1431,20 +1400,14 @@ static bool renderer_ensure_gps_targets(Renderer* r, int width, int height) {
     if (width <= 0 || height <= 0) return false;
 
     GaussianPointSplatGpu* gps = &r->gps_gpu;
-    uint32_t supersample = r->gps_supersample_factor;
-    if (supersample < 1u) supersample = 1u;
-    if (supersample > 4u) supersample = 4u;
-    if (gps->width == (uint32_t)width && gps->height == (uint32_t)height &&
-        gps->supersample_factor == supersample &&
-        gps->winner_buffer.id &&
-        gps->resolved_color_image[0].id && gps->resolved_color_image[1].id) {
-        return true;
-    }
-
+    const uint32_t supersample = std::clamp(r->gps_supersample_factor, 1u, 4u);
+    const bool same_size = gps->width == (uint32_t)width && gps->height == (uint32_t)height;
+    if (same_size && gps->supersample_factor == supersample) return true;
+    // Even 4x at the 1080p scene cap fits a 128 MiB storage block.
+    if ((uint64_t)width * height * supersample * supersample > gps->storage_limit_bytes / sizeof(uint32_t)) return false;
     sg_destroy_view(gps->winner_buffer_view);
     sg_destroy_buffer(gps->winner_buffer);
-    gps->width = 0;
-    gps->height = 0;
+    gps->winner_buffer_view = {};
     gps->supersample_factor = 0;
 
     const uint32_t gps_width = (uint32_t)width * supersample;
@@ -1456,11 +1419,16 @@ static bool renderer_ensure_gps_targets(Renderer* r, int width, int height) {
     bd.size = pixel_count * sizeof(uint32_t);
     bd.label = "gps-winner-buffer";
     gps->winner_buffer = sg_make_buffer(&bd);
+    if (sg_query_buffer_state(gps->winner_buffer) != SG_RESOURCESTATE_VALID) return false;
 
     sg_view_desc vd = {};
     vd.storage_buffer.buffer = gps->winner_buffer;
     vd.label = "gps-winner-buffer-view";
     gps->winner_buffer_view = sg_make_view(&vd);
+    if (sg_query_view_state(gps->winner_buffer_view) != SG_RESOURCESTATE_VALID) return false;
+    gps->supersample_factor = supersample;
+    if (same_size) return true;
+    gps->width = gps->height = 0;
 
     sg_image_desc color_desc = {};
     color_desc.type = SG_IMAGETYPE_2D;
@@ -1484,9 +1452,7 @@ static bool renderer_ensure_gps_targets(Renderer* r, int width, int height) {
 
     gps->width = (uint32_t)width;
     gps->height = (uint32_t)height;
-    gps->supersample_factor = supersample;
-
-    return gps->winner_buffer_view.id;
+    return true;
 }
 
 static bool renderer_ensure_stochastic_targets(Renderer* r, int width, int height, bool linear_color) {
@@ -1959,9 +1925,7 @@ static bool renderer_draw_gps_sample(Renderer* r, const GaussianScene* scene, co
     GaussianPointSplatGpu* gps = &r->gps_gpu;
     uint32_t max_work_items = gps->max_work_items;
     if (max_work_items < 1u) max_work_items = 1u;
-    uint32_t supersample = r->gps_supersample_factor;
-    if (supersample < 1u) supersample = 1u;
-    if (supersample > 4u) supersample = 4u;
+    const uint32_t supersample = gps->supersample_factor;
     const uint32_t gps_width = gps->width * supersample;
     const uint32_t gps_height = gps->height * supersample;
     const uint32_t pixel_count = gps_width * gps_height;
@@ -2196,15 +2160,15 @@ void renderer_draw_frame(Renderer* r, GaussianScene* scene, const CameraUniforms
     const bool scene_matches_display = win_w == sapp_width() && win_h == sapp_height();
 
     if (gps) {
-        if (!r->gps_capabilities.compute || !renderer_ensure_gps_targets(r, win_w, win_h)) {
-            LOG(ERROR|RENDERER|RESOURCE, "Failed to create GPS prototype targets");
+        if (!sg_query_features().compute || !renderer_ensure_gps_targets(r, win_w, win_h)) {
+            LOG(ERROR|RENDERER|RESOURCE, "Failed to create GPS targets");
             return;
         }
 
         r->stochastic_frame_seed++;
 
         if (!renderer_draw_gps_sample(r, scene, cam, rebuild_work)) {
-            LOG(ERROR|RENDERER|RESOURCE, "Failed to draw GPS prototype sample");
+            LOG(ERROR|RENDERER|RESOURCE, "Failed to draw GPS sample");
             return;
         }
         memcpy(&r->stochastic_prev_cam, cam, sizeof(*cam));

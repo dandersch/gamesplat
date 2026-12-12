@@ -1301,6 +1301,8 @@ static void app_frame(void) {
         ImGui::SetNextWindowPos(ImVec2(12.0f * ui, 12.0f * ui), ImGuiCond_Once);
         ImGui::SetNextWindowSize(ImVec2(std::min(460.0f * ui, ImGui::GetIO().DisplaySize.x - 24.0f * ui),
             std::min(650.0f * ui, ImGui::GetIO().DisplaySize.y - 24.0f * ui)), ImGuiCond_Once);
+    } else if (state->renderer.splat_render_mode == SplatRenderMode::GaussianPointSplatting) {
+        ImGui::SetNextWindowSize(ImVec2(420.0f * ImGui::GetStyle().FontScaleDpi, 0), ImGuiCond_FirstUseEver);
     }
     ImGui::Begin("Info");
     ImGui::Text("FPS: %.1f    Display: %d x %d    Scene: %d x %d",
@@ -1342,23 +1344,12 @@ static void app_frame(void) {
         ImGui::EndDisabled();
     }
     if (state->scene_loaded) {
-        ImGui::Text("Visible: %u / %u", state->scene.visible_count, state->scene.gaussian_count);
+        ImGui::Text("Gaussians: %u", state->scene.gaussian_count);
         int render_mode = (int)state->renderer.splat_render_mode;
-        const char* render_mode_labels[] = { "Alpha Blend / Sorted", "StochasticSplats", "GPS Prototype" };
+        const char* render_mode_labels[] = { "Alpha Blend / Sorted", "StochasticSplats", "Gaussian Point Splatting" };
         if (ImGui::Combo("Render Mode", &render_mode, render_mode_labels, 3)) {
             state->renderer.splat_render_mode = (SplatRenderMode)render_mode;
             renderer_reset_stochastic_accumulation(&state->renderer);
-        }
-        const GpsCapabilities& gps_caps = state->renderer.gps_capabilities;
-        ImGui::TextDisabled("GPS backend: %s", gps_caps.compute ? "prototype available" : "unavailable");
-        if (!gps_caps.supported && ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("Requires compute, storage images, shader int64, and 64-bit atomic min.\n"
-                              "Prototype mode currently requires compute only.\n"
-                              "Detected: compute=%d storage_images=%d shader_int64=%d atomic_min_64=%d",
-                              gps_caps.compute ? 1 : 0,
-                              gps_caps.storage_images ? 1 : 0,
-                              gps_caps.shader_int64 ? 1 : 0,
-                              gps_caps.atomic_min_64 ? 1 : 0);
         }
         if (state->renderer.splat_render_mode == SplatRenderMode::StochasticSplats) {
             if (ImGui::Checkbox("ST TAA", &state->renderer.stochastic_taa_enabled)) {
@@ -1388,12 +1379,10 @@ static void app_frame(void) {
             }
         }
         if (state->renderer.splat_render_mode == SplatRenderMode::GaussianPointSplatting) {
+            const auto& gps = state->renderer.gps_gpu;
             int gps_ss = (int)state->renderer.gps_supersample_factor;
-            if (ImGui::SliderInt("GPS Supersampling", &gps_ss, 1, 4, "%dx")) {
+            if (ImGui::SliderInt("Supersampling", &gps_ss, 1, 4, "%dx")) {
                 state->renderer.gps_supersample_factor = (uint32_t)gps_ss;
-                state->renderer.gps_gpu.width = 0;
-                state->renderer.gps_gpu.height = 0;
-                state->renderer.gps_gpu.supersample_factor = 0;
                 renderer_reset_stochastic_accumulation(&state->renderer);
             }
             if (ImGui::Checkbox("GPS Accumulation", &state->renderer.stochastic_accumulation_enabled)) {
@@ -1402,25 +1391,26 @@ static void app_frame(void) {
             if (state->renderer.stochastic_accumulation_enabled) {
                 ImGui::Text("GPS accumulated samples: %u", state->renderer.stochastic_sample_count);
             } else {
-                ImGui::Text("GPS accumulation off: displaying current noisy frame");
+                ImGui::Text("Showing the current sample only");
             }
-            int gps_work_budget_m = (int)(state->renderer.gps_gpu.max_work_items / (1024u * 1024u));
-            if (ImGui::SliderInt("GPS Work Budget", &gps_work_budget_m, 1, 250, "%dM")) {
+            int gps_work_budget_m = (int)(gps.max_work_items / (1024u * 1024u));
+            int max_budget_m = std::min(250, int(gps.storage_limit_bytes / sizeof(uint32_t) / 1048576u));
+            if (ImGui::SliderInt("GPS Work Budget", &gps_work_budget_m, 1, max_budget_m, "%dM")) {
                 renderer_set_gps_work_budget(&state->renderer, (uint32_t)gps_work_budget_m * 1024u * 1024u);
             }
-            ImGui::Text("Work buffer: %.0f MiB", (double)state->renderer.gps_gpu.max_work_items * sizeof(uint32_t) / 1048576.0);
+            ImGui::Text("Work buffer: %.0f MiB", (double)gps.max_work_items * sizeof(uint32_t) / 1048576.0);
+            if (gps.work_stats_valid) {
+                ImGui::SameLine();
+                ImGui::Text("  Requested: %.2fM", gps.requested_work_items / 1048576.0);
+            }
             if (state->renderer.gps_work_budget_resize_failed) {
                 ImGui::TextWrapped("Resize failed: keeping the previous work budget (memory or GPU limit).");
             }
-            if (state->renderer.gps_gpu.work_stats_valid) {
-                ImGui::Text("Requested work: %.2fM", state->renderer.gps_gpu.requested_work_items / 1048576.0);
-                if (state->renderer.gps_gpu.work_budget_exhausted) {
-                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.65f, 0.25f, 1.0f));
-                    ImGui::TextWrapped("Work budget exhausted: some Gaussian work is dropped.");
-                    ImGui::PopStyleColor();
-                }
+            if (gps.work_stats_valid && gps.work_budget_exhausted) {
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.65f, 0.25f, 1.0f));
+                ImGui::TextWrapped("Work budget exhausted. Increase the budget or reduce the scene resolution.");
+                ImGui::PopStyleColor();
             }
-            ImGui::TextDisabled("Prototype global buffer cap, not a per-Gaussian GPS parameter.");
         }
         ImGui::BeginDisabled(state->scene.animation != nullptr);
         if (ImGui::Button("Shockwave Burst")) {

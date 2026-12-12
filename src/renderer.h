@@ -37,14 +37,6 @@ struct SplatDiagnostics {
     bool     valid;
 };
 
-struct GpsCapabilities {
-    bool compute;
-    bool storage_images;
-    bool shader_int64;
-    bool atomic_min_64;
-    bool supported;
-};
-
 // Shader-only splat effect parameters. The vec4-style layout mirrors the
 // SplatEffectUBO in shaders/splat.glsl and keeps uniform packing simple:
 // center_radius.xyz = effect center, .w = scene radius;
@@ -58,8 +50,6 @@ struct SplatEffectParams {
 enum class SplatRenderMode {
     AlphaBlendSorted = 0,
     StochasticSplats = 1,
-    // Placeholder for the compute/atomic Gaussian Point Splatting backend.
-    // Not exposed in the UI until the pipeline exists.
     GaussianPointSplatting = 2,
 };
 
@@ -94,6 +84,7 @@ struct GaussianPointSplatGpu {
     uint32_t  width;
     uint32_t  height;
     uint32_t  supersample_factor;
+    uint32_t  storage_limit_bytes;
     uint32_t  max_work_items;
     uint32_t  requested_work_items;
 #if defined(SOKOL_GLCORE)
@@ -198,7 +189,6 @@ struct Renderer {
     uint32_t        gaussian_count;
     bool            splat_diagnostics_enabled;
     SplatDiagnostics splat_diagnostics;
-    GpsCapabilities gps_capabilities;
     // SH degree cap (0..3) applied in the cull compute shader; lower degrees
     // skip the corresponding sh_rest fetches and basis-term ALU.
     int             sh_degree;
