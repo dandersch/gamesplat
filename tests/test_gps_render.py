@@ -45,6 +45,16 @@ class GPSRenderTests(unittest.TestCase):
         self.assertEqual(stats, (0, 0, 2))
         self.assertTrue(all(a == 0 and abs(r - .1) < 1e-6 for r, g, b, a in image))
 
+    def test_offscreen_footprint(self):
+        # With a 90 degree vertical FOV, the center is 32.5 * 1.85 pixels
+        # from the middle, outside the viewport but inside the frustum guard.
+        yaw = [f'fly_yaw={math.atan(1.85)}']
+        small, _ = self.render([(1, .001, RED)] * 32, extra=yaw)
+        self.assertEqual(small[0], 0)
+        wide, image = self.render([(1, .04, BLUE)] * 32, extra=yaw)
+        self.assertGreater(wide[0], 0)
+        self.assertTrue(any(b > .5 for r, g, b, a in image))
+
     def test_depth_and_ties(self):
         # Identical screen footprints: the nearest red layer wins, including
         # when later blue splats tie its depth. Cross workgroup boundaries.
@@ -67,6 +77,16 @@ class GPSRenderTests(unittest.TestCase):
                 error = max(abs((a+b)/2-c) for p, q, r in zip(first, second, average)
                             for a, b, c in zip(p, q, r))
                 self.assertLess(error, 1e-6)
+
+    def test_camera_and_mode_changes(self):
+        rows = [(1, .17, RED), (2, .45, BLUE)]
+        moving, _ = self.render(rows, frames=5, extra=['camera_motion=look'])
+        self.assertEqual(moving[2], 1)
+        # One alpha and one stochastic frame precede three GPS frames. The
+        # shared projection must be rebuilt before the GPS history starts.
+        switched, image = self.render(rows, frames=5, extra=['exercise_modes=1'])
+        self.assertEqual(switched[2], 3)
+        self.assertTrue(any(r > .5 for r, g, b, a in image))
 
     def test_clipped_work(self):
         rows = [(1, 1, RED)] * 128
