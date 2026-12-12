@@ -76,8 +76,6 @@ struct GaussianPointSplatGpu {
     sg_view   point_offset_buffer_view;
     sg_buffer point_work_buffer;
     sg_view   point_work_buffer_view;
-    sg_buffer prepared_buffer;
-    sg_view   prepared_buffer_view;
     sg_image  resolved_color_image[2];
     sg_view   resolved_color_view[2];
     sg_view   resolved_color_texture_view[2];

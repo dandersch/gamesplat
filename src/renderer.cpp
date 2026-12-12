@@ -684,7 +684,7 @@ static void renderer_release_gaussian_chunks(Renderer* r) {
 
 static size_t renderer_scene_buffer_bytes(uint32_t count, uint32_t work_items) {
     const size_t groups = ((size_t)count + 255u) / 256u;
-    return (size_t)count * (sizeof(GpuGaussian) + 64u + 48u + 16u) + groups * 1024u +
+    return (size_t)count * (sizeof(GpuGaussian) + 64u + 16u) + groups * 1024u +
         (size_t)work_items * sizeof(uint32_t) + 52u;
 }
 
@@ -1002,25 +1002,12 @@ bool renderer_upload_gaussians(Renderer* r, const GaussianScene* scene) {
     r->gps_gpu.point_work_buffer_view = sg_make_view(&vd);
     r->gps_gpu.max_work_items = max_work_items;
 
-    bd = {};
-    bd.usage.storage_buffer = true;
-    bd.size = (size_t)scene->gaussian_count * sizeof(float) * 12u;
-    bd.label = "gps-prepared-buffer";
-    r->gps_gpu.prepared_buffer = sg_make_buffer(&bd);
-    if (sg_query_buffer_state(r->gps_gpu.prepared_buffer) != SG_RESOURCESTATE_VALID) return false;
-
-    vd = {};
-    vd.storage_buffer.buffer = r->gps_gpu.prepared_buffer;
-    vd.label = "gps-prepared-buffer-view";
-    r->gps_gpu.prepared_buffer_view = sg_make_view(&vd);
-
     const sg_view views[] = {
         r->depth_key_buffer_view, r->sort_temp_key_buffer_view,
         r->sort_temp_index_buffer_view, r->sort_histogram_buffer_view,
         r->projected_splat_buffer_view,
         r->splat_diagnostics_buffer_view, r->unsorted_index_buffer_view,
         r->gps_gpu.point_offset_buffer_view, r->gps_gpu.point_work_buffer_view,
-        r->gps_gpu.prepared_buffer_view,
     };
     for (sg_view view : views) {
         if (sg_query_view_state(view) != SG_RESOURCESTATE_VALID) return false;
@@ -1313,8 +1300,6 @@ static void gps_gpu_release(GaussianPointSplatGpu* gps) {
     if (gps->point_offset_buffer.id)      sg_destroy_buffer(gps->point_offset_buffer);
     if (gps->point_work_buffer_view.id) sg_destroy_view(gps->point_work_buffer_view);
     if (gps->point_work_buffer.id)      sg_destroy_buffer(gps->point_work_buffer);
-    if (gps->prepared_buffer_view.id) sg_destroy_view(gps->prepared_buffer_view);
-    if (gps->prepared_buffer.id)      sg_destroy_buffer(gps->prepared_buffer);
     for (int i = 0; i < 2; ++i) {
         sg_destroy_view(gps->resolved_color_texture_view[i]);
         sg_destroy_view(gps->resolved_color_view[i]);
@@ -1930,7 +1915,7 @@ static bool renderer_draw_gps_sample(Renderer* r, const GaussianScene* scene, bo
     const uint32_t pixel_count = gps_width * gps_height;
     if (pixel_count == 0 || !r->gps_clear_pipeline.id || !r->gps_expand_pipeline.id || !r->gps_splat_pipeline.id ||
         !r->gps_resolve_pipeline.id || !gps->winner_buffer_view.id || !gps->point_offset_buffer_view.id ||
-        !gps->point_work_buffer_view.id || !gps->prepared_buffer_view.id ||
+        !gps->point_work_buffer_view.id ||
         !r->projected_splat_buffer_view.id ||
         !r->unsorted_index_buffer_view.id) {
         return false;
@@ -1976,7 +1961,6 @@ static bool renderer_draw_gps_sample(Renderer* r, const GaussianScene* scene, bo
             bnd.views[VIEW_GpsExpandWorkCount] = gps->point_offset_buffer_view;
             bnd.views[VIEW_GpsPointWork] = gps->point_work_buffer_view;
             bnd.views[VIEW_GpsExpandSplatIdBuffer] = r->unsorted_index_buffer_view;
-            bnd.views[VIEW_GpsPreparedBuffer] = gps->prepared_buffer_view;
             sg_apply_bindings(&bnd);
             GpsExpandUBO_t u = {};
             u.gaussian_count = (int)scene->gaussian_count;
@@ -2009,7 +1993,7 @@ static bool renderer_draw_gps_sample(Renderer* r, const GaussianScene* scene, bo
         sg_begin_pass(&pass);
         sg_apply_pipeline(r->gps_splat_pipeline);
         sg_bindings bnd = {};
-        bnd.views[VIEW_GpsPreparedSplatBuffer] = gps->prepared_buffer_view;
+        bnd.views[VIEW_GpsPreparedSplatBuffer] = r->projected_splat_buffer_view;
         bnd.views[VIEW_GpsWinners] = gps->winner_buffer_view;
         bnd.views[VIEW_GpsSplatPointWork] = gps->point_work_buffer_view;
         bnd.views[VIEW_GpsSplatWorkCount] = gps->point_offset_buffer_view;

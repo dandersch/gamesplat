@@ -39,7 +39,8 @@ struct GpsExpandProjectedSplatData {
     vec4 color_opacity; // rgb color, a opacity
     vec4 center_radius; // xy raster-space center, zw raster-space radius
     vec4 conic_depth;   // xyz inverse covariance, w positive view depth
-    vec4 covariance_det; // xyz screen-space covariance (a,b,c), w determinant
+    vec3 covariance;
+    uint first_work;    // reuses the determinant slot after projection
 };
 
 struct GpsExpandSplatIdData {
@@ -50,19 +51,13 @@ struct GpsExpandUIntData {
     uint count;
 };
 
-struct GpsPreparedData {
-    vec4 mean_basis; // xy mean, z l00, w l10
-    vec4 sampling;   // x l11, y alpha, z dilog(alpha)
-    uvec4 packed;    // x depth key, y first work index
-};
-
 layout(binding = 0) uniform GpsExpandUBO {
     int gaussian_count;
     int max_work_items;
     float supersample_factor;
 };
 
-layout(binding = 0) readonly buffer GpsExpandProjectedSplatBuffer {
+layout(binding = 0) buffer GpsExpandProjectedSplatBuffer {
     GpsExpandProjectedSplatData projected_splats[];
 };
 
@@ -76,10 +71,6 @@ layout(binding = 2) buffer GpsPointWork {
 
 layout(binding = 3) readonly buffer GpsExpandSplatIdBuffer {
     GpsExpandSplatIdData splat_ids[];
-};
-
-layout(binding = 4) buffer GpsPreparedBuffer {
-    GpsPreparedData prepared_splats[];
 };
 
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
@@ -111,10 +102,10 @@ void main() {
 
     vec4 color_opacity = projected_splats[splat_id].color_opacity;
     float ss = max(supersample_factor, 1.0);
-    vec4 covariance_det = projected_splats[splat_id].covariance_det;
-    float cov_a = covariance_det.x + 0.3;
-    float cov_b = covariance_det.y;
-    float cov_c = covariance_det.z + 0.3;
+    vec3 covariance = projected_splats[splat_id].covariance;
+    float cov_a = covariance.x + 0.3;
+    float cov_b = covariance.y;
+    float cov_c = covariance.z + 0.3;
     float det = cov_a * cov_c - cov_b * cov_b;
     float expected_points = ss * ss * 6.28318530718 * sqrt(max(det, 0.0)) *
         dilog(clamp(color_opacity.a, 0.0, 1.0));
@@ -134,16 +125,16 @@ void main() {
     if (base >= capacity) return;
     uint write_count = min(work_item_count, capacity - base);
 
-    vec2 mean = projected_splats[splat_id].center_radius.xy;
     float l00 = sqrt(max(cov_a, 1.0e-5));
     float l10 = cov_b / l00;
     float l11 = sqrt(max(cov_c - l10 * l10, 1.0e-5));
     float alpha = clamp(color_opacity.a, 1.0e-6, 1.0);
     float dilog_alpha = dilog(alpha);
-    uint depth_key = floatBitsToUint(projected_splats[splat_id].conic_depth.w);
-    prepared_splats[splat_id].mean_basis = vec4(mean, l00, l10);
-    prepared_splats[splat_id].sampling = vec4(l11, alpha, dilog_alpha, 0.0);
-    prepared_splats[splat_id].packed = uvec4(depth_key, base, 0u, 0u);
+    // Each visible ID occurs once. Replace quad-only fields in place, keeping
+    // the mean, view depth and full-precision color for splat and resolve.
+    projected_splats[splat_id].center_radius.zw = vec2(l00, l10);
+    projected_splats[splat_id].conic_depth.xyz = vec3(l11, alpha, dilog_alpha);
+    projected_splats[splat_id].first_work = base;
 
     for (uint i = 0u; i < write_count; ++i) {
         point_work[base + i].count = splat_id;
@@ -182,9 +173,11 @@ void main() {
 
 @cs gps_splat_cs
 struct GpsPreparedSplatData {
+    vec4 color_opacity;
     vec4 mean_basis; // xy mean, z l00, w l10
-    vec4 sampling;   // x l11, y alpha, z dilog(alpha)
-    uvec4 packed;    // x depth key, y first work index
+    vec4 sampling;   // x l11, y alpha, z dilog(alpha), w positive view depth
+    vec3 covariance;
+    uint first_work;
 };
 
 struct GpsSplatUIntData {
@@ -230,14 +223,14 @@ void main() {
     uint splat_id = point_work[work_idx].count;
     GpsPreparedSplatData prepared = prepared_splats[splat_id];
     // Expansion reserves a contiguous range, even when the budget clips its tail.
-    uint sample_idx = work_idx - prepared.packed.y;
+    uint sample_idx = work_idx - prepared.first_work;
     vec2 mean = prepared.mean_basis.xy;
     float l00 = prepared.mean_basis.z;
     float l10 = prepared.mean_basis.w;
     float l11 = prepared.sampling.x;
     float alpha = prepared.sampling.y;
     float dilog_alpha = prepared.sampling.z;
-    uint depth_key = prepared.packed.x;
+    float depth = prepared.sampling.w;
 
     ivec2 extent = ivec2(viewport);
 
@@ -279,8 +272,8 @@ void main() {
 #else
                 if (old == expected) break;
 #endif
-                uint other_depth = prepared_splats[old].packed.x;
-                if (other_depth < depth_key || (other_depth == depth_key && old <= splat_id)) break;
+                float other_depth = prepared_splats[old].sampling.w;
+                if (other_depth < depth || (other_depth == depth && old <= splat_id)) break;
                 expected = old;
             }
         }
