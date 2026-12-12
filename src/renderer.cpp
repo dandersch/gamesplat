@@ -709,7 +709,7 @@ static void renderer_release_gaussian_chunks(Renderer* r) {
 static size_t renderer_scene_buffer_bytes(uint32_t count, uint32_t work_items) {
     const size_t groups = ((size_t)count + 255u) / 256u;
     return (size_t)count * (sizeof(GpuGaussian) + 64u + 48u + 16u) + groups * 1024u +
-        (size_t)work_items * 8u + 44u;
+        (size_t)work_items * sizeof(uint32_t) + 44u;
 }
 
 // A scene cap limits total retained scene buffers; the allocation budget limits
@@ -747,7 +747,7 @@ bool renderer_upload_gaussians(Renderer* r, const GaussianScene* scene) {
 #endif
     const size_t count = scene->gaussian_count;
     const size_t groups = (count + 255u) / 256u;
-    const size_t work_bytes = (size_t)std::max(r->gps_max_work_items, 1u) * 8u;
+    const size_t work_bytes = (size_t)std::max(r->gps_max_work_items, 1u) * sizeof(uint32_t);
     const bool layers = scene->animation && scene->animation->version == 3;
     const size_t animation_bytes = layers ? scene->animation->layer_data.size() * 2u : scene->animation ? scene->animation->deltas.size() : 4u;
     const size_t lut_bytes = layers ? (scene->animation->display_lut.size() * 2u + 3u) / 4u * 4u : 0u;
@@ -1034,7 +1034,7 @@ bool renderer_upload_gaussians(Renderer* r, const GaussianScene* scene) {
     bd.usage.storage_buffer = true;
     uint32_t max_work_items = r->gps_max_work_items;
     if (max_work_items < 1u) max_work_items = 1u;
-    bd.size = (size_t)max_work_items * sizeof(uint32_t) * 2u;
+    bd.size = work_bytes;
     bd.label = "gps-point-work-buffer";
     r->gps_gpu.point_work_buffer = sg_make_buffer(&bd);
     if (sg_query_buffer_state(r->gps_gpu.point_work_buffer) != SG_RESOURCESTATE_VALID) return false;
@@ -1079,7 +1079,7 @@ bool renderer_set_gps_work_budget(Renderer* r, uint32_t max_work_items) {
     if (max_work_items == gps->max_work_items) return true;
     size_t storage_limit, scene_cap, allocation_budget;
     renderer_gpu_buffer_limits(r, &storage_limit, &scene_cap, &allocation_budget);
-    const size_t bytes = (size_t)max_work_items * 8u;
+    const size_t bytes = (size_t)max_work_items * sizeof(uint32_t);
     // Keep the old buffer until its replacement is valid. Check the replacement
     // allocation, not the entire already-resident scene, against free VRAM.
     if (!max_work_items || !gps->point_work_buffer.id || bytes > storage_limit ||

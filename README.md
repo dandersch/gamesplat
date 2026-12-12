@@ -12,7 +12,7 @@ builds the web demo if needed and serves it through a portal. Rebuild manually
 after changing source files. The web demo requires WebGPU support; native
 software rendering can use `render_mode=alpha` when GPS is unavailable.
 
-Startup defaults to **GPS Prototype** with a **16M work budget** (128 MiB).
+Startup defaults to **GPS Prototype** with a **16M work budget** (64 MiB).
 Override with `render_mode=alpha`, `render_mode=stochastic`, or `gps_budget_m=N`.
 
 Gaussian uploads use chunks of at most 64 MiB, preserving full float precision
@@ -39,7 +39,7 @@ Changing **GPS Work Budget** replaces only the GPS work buffer, preserving the
 rest of the loaded scene. The old buffer stays resident until its replacement
 is valid, so the resize needs temporary space for both work buffers. A failed
 resize keeps the previous budget and accumulated image, and displays a warning.
-Each 1M work items costs 8 MiB; the maximum 250M setting costs 2000 MiB.
+Each 1M work items costs 4 MiB; the maximum 250M setting costs 1000 MiB.
 
 The native OpenGL GPS UI reports requested work and warns when the global cap
 drops Gaussian work (sampled at most twice per second). This diagnoses budget

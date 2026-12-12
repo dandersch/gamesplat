@@ -59,14 +59,10 @@ struct GpsExpandUIntData {
     uint count;
 };
 
-struct GpsWorkData {
-    uvec2 ids; // x Gaussian ID, y sample ID
-};
-
 struct GpsPreparedData {
     vec4 mean_basis; // xy mean, z l00, w l10
     vec4 sampling;   // x l11, y alpha, z dilog(alpha)
-    uvec4 packed;    // x depth key, y color, z splat ID
+    uvec4 packed;    // x depth key, y color, z first work index
 };
 
 layout(binding = 0) uniform GpsExpandUBO {
@@ -86,7 +82,7 @@ layout(binding = 1) buffer GpsExpandWorkCount {
 };
 
 layout(binding = 2) buffer GpsPointWork {
-    GpsWorkData point_work[];
+    GpsExpandUIntData point_work[];
 };
 
 layout(binding = 3) readonly buffer GpsExpandSplatIdBuffer {
@@ -164,12 +160,12 @@ void main() {
     // HDR assets carry original row identity instead of quantized RGB. Resolve
     // fetches the unclamped radiance from the resident projected-splat buffer.
     if (linear_color != 0) packed_color = splat_id;
-    prepared_splats[idx].mean_basis = vec4(mean, l00, l10);
-    prepared_splats[idx].sampling = vec4(l11, alpha, dilog_alpha, 0.0);
-    prepared_splats[idx].packed = uvec4(depth_key, packed_color, splat_id, 0u);
+    prepared_splats[splat_id].mean_basis = vec4(mean, l00, l10);
+    prepared_splats[splat_id].sampling = vec4(l11, alpha, dilog_alpha, 0.0);
+    prepared_splats[splat_id].packed = uvec4(depth_key, packed_color, base, 0u);
 
     for (uint i = 0u; i < write_count; ++i) {
-        point_work[base + i].ids = uvec2(idx, i);
+        point_work[base + i].count = splat_id;
     }
 }
 @end
@@ -180,15 +176,11 @@ void main() {
 struct GpsPreparedSplatData {
     vec4 mean_basis; // xy mean, z l00, w l10
     vec4 sampling;   // x l11, y alpha, z dilog(alpha)
-    uvec4 packed;    // x depth key, y color, z splat ID
+    uvec4 packed;    // x depth key, y color, z first work index
 };
 
 struct GpsSplatUIntData {
     uint count;
-};
-
-struct GpsSplatWorkData {
-    uvec2 ids; // x Gaussian ID, y sample ID
 };
 
 layout(binding = 0) uniform GpsSplatUBO {
@@ -213,7 +205,7 @@ layout(binding = 3) buffer GpsColors {
 };
 
 layout(binding = 4) readonly buffer GpsSplatPointWork {
-    GpsSplatWorkData point_work[];
+    GpsSplatUIntData point_work[];
 };
 
 layout(binding = 5) readonly buffer GpsSplatWorkCount {
@@ -233,11 +225,10 @@ void main() {
     uint work_idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * uint(work_items_per_row);
     uint actual_work_count = min(work_count[0].count, uint(max_work_items));
     if (work_idx >= actual_work_count) return;
-    uvec2 work = point_work[work_idx].ids;
-    uint idx = work.x;
-    uint sample_idx = work.y;
-
-    GpsPreparedSplatData prepared = prepared_splats[idx];
+    uint splat_id = point_work[work_idx].count;
+    GpsPreparedSplatData prepared = prepared_splats[splat_id];
+    // Expansion reserves a contiguous range, even when the budget clips its tail.
+    uint sample_idx = work_idx - prepared.packed.z;
     vec2 mean = prepared.mean_basis.xy;
     float l00 = prepared.mean_basis.z;
     float l10 = prepared.mean_basis.w;
@@ -246,7 +237,6 @@ void main() {
     float dilog_alpha = prepared.sampling.z;
     uint depth_key = prepared.packed.x;
     uint packed_color = prepared.packed.y;
-    uint splat_id = prepared.packed.z;
 
     ivec2 extent = ivec2(viewport);
 

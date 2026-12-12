@@ -1408,7 +1408,7 @@ static void app_frame(void) {
             if (ImGui::SliderInt("GPS Work Budget", &gps_work_budget_m, 1, 250, "%dM")) {
                 renderer_set_gps_work_budget(&state->renderer, (uint32_t)gps_work_budget_m * 1024u * 1024u);
             }
-            ImGui::Text("Work buffer: %.0f MiB", (double)state->renderer.gps_gpu.max_work_items * 8.0 / 1048576.0);
+            ImGui::Text("Work buffer: %.0f MiB", (double)state->renderer.gps_gpu.max_work_items * sizeof(uint32_t) / 1048576.0);
             if (state->renderer.gps_work_budget_resize_failed) {
                 ImGui::TextWrapped("Resize failed: keeping the previous work budget (memory or GPU limit).");
             }
