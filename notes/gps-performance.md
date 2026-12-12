@@ -21,19 +21,88 @@ ones so that they are not repeated without a materially different approach.
 The relevant implementation is in `shaders/gps.glsl` and
 `renderer_draw_gps_sample()` in `src/renderer.cpp`.
 
-1. **Cull/project** produces projected Gaussian data and visible IDs.
-2. **Clear** resets the depth/color output buffers and compact work count.
-3. **Expand** calculates each Gaussian's work count and reusable splat
-   parameters, atomically reserves a range, and writes compact
-   `(gaussian_id, sample_id)` records.
-4. **Splat** dispatches up to the configured work-list capacity. Each valid
-   invocation consumes one compact record, performs the configured
-   supersampling loop, and atomically updates the nearest depth.
-5. **Resolve** converts the atomic depth/color buffers into render targets.
+1. **Cull/project** writes an ID or sentinel for each Gaussian. GPS skips the
+   sort keys and rejects footprints beyond the sampler's maximum reach before
+   evaluating spherical harmonics.
+2. **Clear** resets one 32-bit winner per subpixel. It resets the work count
+   only when rebuilding the list.
+3. **Expand** reserves a contiguous range and writes one ID per work item.
+   Each visible ID occurs once, so expansion reuses the projected record's
+   quad-only fields for the sampling basis and range start. Subtracting this
+   start from the work index recovers the original per-Gaussian sample ID.
+4. **Splat** uses an indirect OpenGL dispatch sized by a single GPU workgroup.
+   Sokol handles storage hazards at binding time. The native command reader
+   also needs `GL_COMMAND_BARRIER_BIT`. WebGPU uses a direct capacity-sized
+   dispatch with the same count check. Both split large grids over two axes.
+5. **Resolve** looks up the winning colors, averages subpixels and accumulates
+   history in one pass. The two RGBA32F targets replace a color/depth pair and
+   the stochastic quad renderer's separate set of targets.
 
-The splat shader reads the GPU-generated work count directly and rejects
-invocations outside the actual count. This avoids a CPU readback stall, but
-dispatches enough invocations for the configured capacity.
+Stationary frames reuse cull, expansion and dispatch arguments, never the RNG
+seed. Camera changes, appearance changes, shockwaves, shader reload and changes
+to the work budget or sampling settings invalidate history. Diagnostics force
+a fresh projection. Native work telemetry reads a separate eight-byte snapshot
+only once its fence signals. Budget overflow still drops work; the retained
+subset stays fixed while the list is cached.
+
+The old depth atomic followed by a separate color store allowed a displaced
+writer to overwrite a nearer color. The new compare/exchange publishes a single
+ID ordered by positive view depth, then original ID. WGSL's exchange is weak:
+retrying apparent success until the winner changes handles spurious failure.
+The projection buffer retains full-precision color, including HDR layer values.
+
+## Native comparison, 2026-12-12
+
+On Mesa llvmpipe (LLVM 19.1.7, 256 bits), the new pipeline reduced both
+median and p95 frame time in all ten configurations. These are **software
+OpenGL wall times**, not GPU zone measurements. Do not extrapolate them to
+the GTX 1060 results below or to WebGPU. In particular, software rendering
+penalizes idle invocations and framebuffer traffic differently.
+
+Compared `880155c` with `f28f457` on `res/export_n01.sog` (1,538,841
+Gaussians). Each pair ran sequentially in both orders under Xvfb, vsync,
+diagnostics and accumulation off. Pooled the two 35-second CSV windows per
+build after a four-second warmup each. Times are milliseconds between frames;
+p95 uses nearest rank. `look` follows the same time-based camera path, so
+the builds sample different instants. `none` holds the camera fixed.
+
+| Viewport | Grid | Budget | Camera | Median, old → new | p95, old → new | Median speedup | Frames, old/new |
+| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| 640×360 | 1× | 4M | look | 78.4 → 51.8 | 95.9 → 67.4 | 1.51× | 885/1350 |
+| 640×360 | 1× | 16M | look | 120.0 → 51.8 | 151.0 → 68.6 | 2.32× | 581/1342 |
+| 640×360 | 2× | 16M | none | 212.7 → 28.8 | 236.6 → 37.0 | 7.39× | 332/2343 |
+| 640×360 | 2× | 16M | look | 204.7 → 64.1 | 242.2 → 81.9 | 3.19× | 345/1081 |
+| 1280×720 | 2× | 16M | none | 525.1 → 86.6 | 575.4 → 100.0 | 6.06× | 137/796 |
+| 1280×720 | 2× | 16M | look | 521.0 → 126.4 | 580.9 → 151.2 | 4.12× | 136/566 |
+| 1920×1080 | 2× | 16M | none | 542.1 → 175.9 | 590.4 → 194.9 | 3.08× | 132/398 |
+| 1920×1080 | 2× | 16M | look | 567.0 → 195.1 | 620.9 → 217.6 | 2.91× | 126/367 |
+| 640×360 | 4× | 16M | none | 582.9 → 88.1 | 625.7 → 100.8 | 6.61× | 124/783 |
+| 640×360 | 4× | 16M | look | 573.4 → 121.6 | 614.4 → 145.3 | 4.71× | 127/583 |
+
+For example, after `./build.sh` in each checkout:
+
+```sh
+MESA_EXTENSION_OVERRIDE=-GL_NVX_gpu_memory_info xvfb-run -a \
+  bash tests/render_gsanim.sh ply=res/export_n01.sog render_mode=gps \
+  width=1280 height=720 gps_ss=2 gps_budget_m=16 gps_accumulation=off \
+  camera_motion=look warmup=4 interval=35 csv=build/gps.csv capture=build/gps.ppm
+```
+
+**Keep** the compact list and indirect launch. At 360p, 1×, quadrupling
+capacity no longer increased median time. At 720p the fixed view requested
+4,143,319 items out of 16,777,216. Estimated scene buffers fell from 697.4
+to 563.0 MiB at the same budget: 64 MiB from the list and 48 bytes per
+Gaussian from preparing in place. This excludes render targets.
+
+The winner fix intentionally changes some overlapping colors. Checked
+near-equal depths and exact ties with synthetic scenes. In isolation, the
+footprint rejection produced identical float captures at four camera angles
+while reducing requested work by roughly 10–17%. **Reject** packing a coarse
+depth prefix into the winner ID: it added bit manipulation and did not
+consistently improve the 4× runs. Repeat on hardware before trading ID range
+for fewer projected-buffer reads.
+
+The older experiments below describe earlier versions of this pipeline.
 
 ## Profiling workflow
 
@@ -726,18 +795,11 @@ approximations.
 **Small experiment:** use shader variants or temporary Tracy comparisons to
 measure groups of operations before changing their implementation.
 
-### 2. Revisit dispatch only with API support or new evidence
+### 2. Measure indirect dispatch on WebGPU when Sokol supports it
 
-Indirect dispatch would use the GPU-generated count without CPU synchronization
-or capacity over-dispatch, but the Sokol interface used by this project exposes
-direct `sg_dispatch` rather than a usable indirect compute dispatch path.
-Prefix sums can produce deterministic compact offsets but do not by themselves
-solve dispatch sizing.
-
-**Potential benefit:** removes the observed capacity-dependent overhead.
-**Risk:** high if it requires backend-specific Sokol changes.
-**Revisit when:** Sokol gains suitable indirect dispatch support, or a portable
-multi-dispatch/chunk scheme demonstrates a win in an isolated prototype.
+WebGPU requires indirect buffer usage at creation and access to the active
+compute pass. The OpenGL binding workaround does not transfer. Compare small
+and large capacities with the same visible work before changing the backend.
 
 ## Reference implementation lessons
 

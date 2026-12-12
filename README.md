@@ -12,8 +12,12 @@ builds the web demo if needed and serves it through a portal. Rebuild manually
 after changing source files. The web demo requires WebGPU support; native
 software rendering can use `render_mode=alpha` when GPS is unavailable.
 
-Startup defaults to **GPS Prototype** with a **16M work budget** (64 MiB).
-Override with `render_mode=alpha`, `render_mode=stochastic`, or `gps_budget_m=N`.
+Static scenes default to **Gaussian Point Splatting (GPS)** with a **16M work
+budget** (64 MiB). Set `render_mode=alpha` or `render_mode=stochastic` to switch.
+Use `gps_ss=1` for faster previews, or `gps_ss=2` (default) through `gps_ss=4`
+for progressively denser sampling. A 2x grid uses four points per work item.
+GPS keeps drawing fresh samples when the camera stops, reusing the projected
+scene. `gps_accumulation=off` shows just the current sample.
 
 Gaussian uploads use chunks of at most 64 MiB, preserving full float precision
 and global depth sorting without requiring a single multi-GB source buffer.
@@ -31,7 +35,7 @@ the desktop.
 Scenes exceeding these limits are rejected before GPU upload, and OpenGL buffer
 allocation failures cause a clean exit rather than an assertion/core dump.
 Chunking removes the per-buffer size limitation, not the total memory requirement:
-10 million Gaussians still need roughly 3.6 GiB of scene buffers plus the GPS
+10 million Gaussians still need roughly 3.2 GiB of scene buffers plus the GPS
 work buffer, render targets, and CPU decoding storage. A compressed `.sog` reduces
 disk size, but its decoded data currently uses the same full-precision layout.
 
@@ -39,15 +43,19 @@ Changing **GPS Work Budget** replaces only the GPS work buffer, preserving the
 rest of the loaded scene. The old buffer stays resident until its replacement
 is valid, so the resize needs temporary space for both work buffers. A failed
 resize keeps the previous budget and accumulated image, and displays a warning.
-Each 1M work items costs 4 MiB; the maximum 250M setting costs 1000 MiB.
+Set `gps_budget_m=N` at startup. Each 1M work items costs 4 MiB. The slider
+stops at the device's storage block limit or 250M, whichever is lower.
 
-The native OpenGL GPS UI reports requested work and warns when the global cap
-drops Gaussian work (sampled at most twice per second). This diagnoses budget
-exhaustion; it does not remove the prototype's dropping behavior.
+Native OpenGL sizes the splat dispatch from the GPU work count. WebGPU still
+dispatches the configured capacity. The native Info panel samples requested
+work asynchronously and warns if the budget drops work. Increase the budget
+or reduce the scene resolution if this happens. Lowering supersampling reduces
+the cost per work item, not the number of items needed.
 
-Run the small software-OpenGL regression test after a native build:
-`bash tests/test_gps_work_budget.sh`. It requires Mesa/llvmpipe and a display,
-simulates low free VRAM, and never opens the large scene assets.
+After `./build.sh`, run `xvfb-run -a python3 tests/test_gps_render.py` on Linux
+with Mesa. It builds tiny PLY fixtures and checks GPU dispatch, depth ties,
+temporal averaging, clipping and work-buffer resizing without the demo asset.
+See [GPS performance notes](notes/gps-performance.md) for profiling details.
 
 ## Baked appearance animation proof of concept
 
