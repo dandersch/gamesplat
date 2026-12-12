@@ -48,7 +48,9 @@ class GPSRenderTests(unittest.TestCase):
     def test_depth_and_ties(self):
         # Identical screen footprints: the nearest red layer wins, including
         # when later blue splats tie its depth. Cross workgroup boundaries.
-        rows = [(2, .4, BLUE)] * 320 + [(1, .2, RED)] * 320 + [(1, .2, BLUE)] * 320
+        # The first two depths round to the same normalized depth; ordering
+        # them in view space must still prefer the second layer.
+        rows = [(10.000001, 2, BLUE)] * 320 + [(10, 2, RED)] * 320 + [(10, 2, BLUE)] * 320
         stats, image = self.render(rows, ss=2, frames=3)
         self.assertEqual(stats[1:], (0, 3))
         self.assertEqual(image[len(image) // 2], (1, 0, 0, 1))

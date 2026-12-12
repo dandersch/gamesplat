@@ -12,7 +12,7 @@ struct UIntData {
 struct CullProjectedSplatData {
     vec4 color_opacity; // rgb color, a opacity
     vec4 center_radius; // xy raster-space center, zw raster-space radius
-    vec4 conic_depth;   // xyz inverse covariance/conic, w ndc depth
+    vec4 conic_depth;   // xyz inverse covariance, w NDC depth (positive view depth for GPS)
     vec4 covariance_det; // xyz screen-space covariance (a,b,c), w determinant
 };
 
@@ -423,7 +423,9 @@ void main() {
 
     projected_splats[idx].color_opacity = vec4(color, opacity);
     projected_splats[idx].center_radius = vec4(raster_center_px, radius_x, radius_y);
-    projected_splats[idx].conic_depth = vec4(raster_conic, ndc_z);
+    // GPS orders points directly, without a hardware depth buffer. Preserve
+    // view-space precision even for distant splats and orthographic views.
+    projected_splats[idx].conic_depth = vec4(raster_conic, point_splatting != 0 ? -p_view.z : ndc_z);
     projected_splats[idx].covariance_det = vec4(a, b * clip_y_sign, c, det);
 }
 @end

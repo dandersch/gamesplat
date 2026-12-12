@@ -1920,8 +1920,7 @@ static void gps_update_work_stats(GaussianPointSplatGpu* gps, bool rebuilt) {
 }
 #endif
 
-static bool renderer_draw_gps_sample(Renderer* r, const GaussianScene* scene, const CameraUniforms* cam,
-                                     bool rebuild_work) {
+static bool renderer_draw_gps_sample(Renderer* r, const GaussianScene* scene, bool rebuild_work) {
     GaussianPointSplatGpu* gps = &r->gps_gpu;
     uint32_t max_work_items = gps->max_work_items;
     if (max_work_items < 1u) max_work_items = 1u;
@@ -1983,7 +1982,6 @@ static bool renderer_draw_gps_sample(Renderer* r, const GaussianScene* scene, co
             u.gaussian_count = (int)scene->gaussian_count;
             u.max_work_items = (int)max_work_items;
             u.supersample_factor = (float)supersample;
-            u.clip_z_01 = cam->clip_z_01;
             sg_apply_uniforms(UB_GpsExpandUBO, SG_RANGE_REF(u));
             sg_dispatch((int)((scene->gaussian_count + 255u) / 256u), 1, 1);
 #if defined(SOKOL_GLCORE)
@@ -2167,7 +2165,7 @@ void renderer_draw_frame(Renderer* r, GaussianScene* scene, const CameraUniforms
 
         r->stochastic_frame_seed++;
 
-        if (!renderer_draw_gps_sample(r, scene, cam, rebuild_work)) {
+        if (!renderer_draw_gps_sample(r, scene, rebuild_work)) {
             LOG(ERROR|RENDERER|RESOURCE, "Failed to draw GPS sample");
             return;
         }

@@ -38,7 +38,7 @@ void main() {
 struct GpsExpandProjectedSplatData {
     vec4 color_opacity; // rgb color, a opacity
     vec4 center_radius; // xy raster-space center, zw raster-space radius
-    vec4 conic_depth;   // xyz inverse covariance/conic, w ndc depth
+    vec4 conic_depth;   // xyz inverse covariance, w positive view depth
     vec4 covariance_det; // xyz screen-space covariance (a,b,c), w determinant
 };
 
@@ -60,7 +60,6 @@ layout(binding = 0) uniform GpsExpandUBO {
     int gaussian_count;
     int max_work_items;
     float supersample_factor;
-    float clip_z_01;
 };
 
 layout(binding = 0) readonly buffer GpsExpandProjectedSplatBuffer {
@@ -141,9 +140,7 @@ void main() {
     float l11 = sqrt(max(cov_c - l10 * l10, 1.0e-5));
     float alpha = clamp(color_opacity.a, 1.0e-6, 1.0);
     float dilog_alpha = dilog(alpha);
-    float ndc_depth = projected_splats[splat_id].conic_depth.w;
-    float z = mix(ndc_depth * 0.5 + 0.5, ndc_depth, clip_z_01);
-    uint depth_key = floatBitsToUint(clamp(z, 0.0, 1.0));
+    uint depth_key = floatBitsToUint(projected_splats[splat_id].conic_depth.w);
     prepared_splats[splat_id].mean_basis = vec4(mean, l00, l10);
     prepared_splats[splat_id].sampling = vec4(l11, alpha, dilog_alpha, 0.0);
     prepared_splats[splat_id].packed = uvec4(depth_key, base, 0u, 0u);
