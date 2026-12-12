@@ -48,8 +48,9 @@ class MotionTests(unittest.TestCase):
 
     def render(self, t, *args, invalid=False):
         pixels = self.path.with_suffix('.raw')
+        time = [] if t is None else [f'fixed_time={t}']
         result = subprocess.run(['bash', 'tests/render_gsanim.sh', f'ply={self.path}', 'width=161',
-                                 'height=121', 'frames=2', f'fixed_time={t}', f'linear_capture={pixels}', *args],
+                                 'height=121', 'frames=2', *time, f'linear_capture={pixels}', *args],
                                 cwd=ROOT, env=dict(os.environ, MESA_EXTENSION_OVERRIDE='-GL_NVX_gpu_memory_info'),
                                 capture_output=True, text=True, timeout=60)
         if invalid:
@@ -57,6 +58,8 @@ class MotionTests(unittest.TestCase):
             self.assertIn('Invalid, unsupported, or over-limit GSAnim', result.stderr)
             return
         self.assertEqual(result.returncode, 0, result.stderr)
+        if 'render_mode=gps' in args:
+            self.assertIn('samples=1' if t is None else 'samples=2', result.stdout)
         return list(struct.iter_unpack('<4f', pixels.read_bytes()))
 
     def compare_frozen(self, image, rows):
@@ -77,7 +80,8 @@ class MotionTests(unittest.TestCase):
         tracks = [dict(kind='rigid', name='rotor', first=0, count=1, samples=2, pivot=[1, 2, 3]),
                   dict(kind='deform', first=2, count=2, samples=2)]
         fixed = row((.75, 2, .6), (.9, .2, .1))
-        rows = [row((1.5, 2, 3)), fixed, row((0, -2, 0)), row((0, -2, 0))]
+        # A pre-existing 90° Z rotation makes quaternion order observable.
+        rows = [row((1.5, 2, 3), q=(1, 0, 0, 1)), fixed, row((0, -2, 0)), row((0, -2, 0))]
         motion = [0, 1, 0, *IDENTITY, 0, 3, 0, *end]
         for x, scale, rot in [(-.6, .08, IDENTITY), (-.2, .32, end)]:
             motion.extend([x, 1, .3, *rot, math.log(scale), -3, -4,
@@ -86,7 +90,7 @@ class MotionTests(unittest.TestCase):
         image = self.render(.5)
         self.assertEqual(image, self.render(-.5))
         self.assertEqual(image, self.render(4.5))
-        self.compare_frozen(image, [row((math.sqrt(3)/4, 1.5, -.25), q=q), fixed,
+        self.compare_frozen(image, [row((math.sqrt(3)/4, 1.5, -.25), q=(q[0], q[2], q[2], q[0])), fixed,
                                     row((-.5, 1, .3), q=nlerp, scale=(.08*math.sqrt(2), math.exp(-3), math.exp(-4))),
                                     row((-.5, 1, -.4), scale=(math.exp(-3),)*3)])
 
@@ -104,6 +108,32 @@ class MotionTests(unittest.TestCase):
         self.assertEqual(self.render(0), self.render(4))
         self.assertNotEqual(self.render(.9999), self.render(1))
         self.compare_frozen(self.render(1), [row((0, 1, 0), (.6, .3, .55), opacity=0)])
+
+    def test_fixed_view_and_time(self):
+        views = self.path.with_suffix('.views.json')
+        views.write_text(json.dumps(dict(views=[dict(height=121, intrinsics=dict(fy=60.5),
+            camera_to_world=[[1, 0, 0, x], [0, 0, -1, 0], [0, 1, 0, 0], [0, 0, 0, 1]])
+            for x in [0, .5]])))
+        track = dict(kind='rigid', first=0, count=1, samples=2, pivot=[0]*3)
+        pack(self.path, [row((0, 0, 0))], [track], [0, 1, 0, *IDENTITY, 1, 1, 0, *IDENTITY])
+        args = ['render_mode=alpha', f'baked_views={views}']
+        first = self.render(0, *args, 'view=0')
+        self.assertNotEqual(first, self.render(0, *args, 'view=1'))
+        # The second camera translates by exactly the same amount as the object.
+        self.assertEqual(first, self.render(1, *args, 'view=1'))
+
+    def test_motion_invalidates_history(self):
+        tracks = [dict(kind='rigid', first=0, count=1, samples=2, pivot=[0]*3)]
+        pack(self.path, [row((0, 0, 0))], tracks, [-.5, 1, 0, *IDENTITY, .5, 1, 0, *IDENTITY])
+        for mode in ['render_mode=gps', 'render_mode=stochastic']:
+            self.render(None, mode)
+            self.assertNotEqual(self.render(0, mode), self.render(2, mode))
+
+    def test_clamp_after_all_layers_before_blending(self):
+        layer = dict(scale=[.1]*3, weights=[1, 1], interpolation='step')
+        pack(self.path, [row((0, 1, 0), opacity=0)], layers=[layer, layer],
+             colors=struct.pack('<6b', 12, -9, 10, -3, 7, -8))
+        self.compare_frozen(self.render(0), [row((0, 1, 0), (1, .3, .7), opacity=0)])
 
     def test_invalid_payloads(self):
         layer = dict(scale=[1]*3, weights=[0, 1], interpolation='step')
