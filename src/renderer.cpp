@@ -727,13 +727,15 @@ bool renderer_upload_gaussians(Renderer* r, const GaussianScene* scene) {
     const bool layers = scene->animation && scene->animation->version == 3;
     const size_t animation_bytes = layers ? scene->animation->layer_data.size() * 2u : scene->animation ? scene->animation->deltas.size() : 4u;
     const size_t lut_bytes = layers ? (scene->animation->display_lut.size() * 2u + 3u) / 4u * 4u : 0u;
-    const size_t weight_bytes = layers ? scene->animation->layers.size() * 3u * sizeof(float) : sizeof(float);
+    const bool motion = scene->animation && scene->animation->version == 4;
+    const size_t weight_bytes = sizeof(float) * (motion ? scene->animation->frame_floats() :
+        layers ? scene->animation->layers.size() * 3u : 1u);
     const size_t required = renderer_scene_buffer_bytes(scene->gaussian_count, std::max(r->gps_max_work_items, 1u)) + animation_bytes + lut_bytes + weight_bytes;
     LOG(INFO|GAUSSIAN|GPU, "Scene buffers need %.1f MiB; budget %.1f MiB; storage block limit %.1f MiB",
         required / 1048576.0, budget / 1048576.0, storage_limit / 1048576.0);
     if (!count || groups > max_groups || count * 64u > storage_limit ||
         groups * 1024u > storage_limit || work_bytes > storage_limit ||
-        animation_bytes > storage_limit || lut_bytes > storage_limit || required > budget) {
+        animation_bytes > storage_limit || weight_bytes > storage_limit || lut_bytes > storage_limit || required > budget) {
         LOG(ERROR|GAUSSIAN|GPU, "Scene exceeds GPU memory or compute limits; refusing allocation. gpu_budget_mb can set a memory cap (automatic on NVIDIA, otherwise 1024 MiB).");
         return false;
     }
@@ -1727,6 +1729,7 @@ static void renderer_cull_gaussians_gpu(Renderer* r, GaussianScene* scene, const
     bnd.views[VIEW_AnimationDeltas] = r->animation_view;
     bnd.views[VIEW_LayerWeights] = r->layer_weights_view;
     AnimationUBO_t animation_ubo = {};
+    animation_ubo.rgb_layer_count = -1;
     if (scene->animation) {
         animation_ubo.animation_count = scene->gaussian_count;
         animation_ubo.delta_stride = scene->animation->delta_stride;
@@ -1734,7 +1737,12 @@ static void renderer_cull_gaussians_gpu(Renderer* r, GaussianScene* scene, const
         animation_ubo.animation_state_b = r->animation_state_b;
         animation_ubo.animation_weight = r->animation_weight;
         memcpy(animation_ubo.animation_scales, scene->animation->scales, sizeof(animation_ubo.animation_scales));
-        if (scene->animation->version == 3) {
+        if (scene->animation->version == 4) {
+            auto frame = gsanim_frame(*scene->animation, scene->animation->playback_time);
+            animation_ubo.rgb_layer_count = int(scene->animation->rgb_layers.size());
+            sg_range data = {frame.data(), frame.size() * sizeof(float)};
+            sg_update_buffer(r->layer_weights_buffer, &data);
+        } else if (scene->animation->version == 3) {
             auto weights = gsanim_layer_weights(*scene->animation, scene->animation->playback_time);
             animation_ubo.layer_count = r->first_layer_only ? 1 : int(weights.size());
             sg_range data = {weights.data(), weights.size() * 3 * sizeof(float)};
@@ -1754,7 +1762,7 @@ static void renderer_cull_gaussians_gpu(Renderer* r, GaussianScene* scene, const
     u.collect_stats = r->splat_diagnostics_enabled ? 1 : 0;
     u.sort_by_depth = r->splat_render_mode == SplatRenderMode::AlphaBlendSorted;
     u.point_splatting = r->splat_render_mode == SplatRenderMode::GaussianPointSplatting;
-    u.sh_degree = r->sh_degree;
+    u.sh_degree = scene->animation && scene->animation->version == 4 ? 0 : r->sh_degree;
     u.sh_lod_distance = r->sh_lod_distance;
     SplatEffectUBO_t effect_ubo = {};
     if (splat_effect) {
@@ -2095,7 +2103,7 @@ void renderer_draw_frame(Renderer* r, GaussianScene* scene, const CameraUniforms
             sample = {animation.selected_state, animation.selected_state, 0};
         if (sample.state_a != r->animation_state_a || sample.state_b != r->animation_state_b ||
             sample.weight != r->animation_weight ||
-            (animation.version == 3 && animation.playback_time != r->animation_time))
+            (animation.version >= 3 && animation.playback_time != r->animation_time))
             renderer_reset_stochastic_accumulation(r);
         r->animation_state_a = sample.state_a;
         r->animation_state_b = sample.state_b;

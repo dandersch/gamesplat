@@ -17,7 +17,7 @@ struct Gaussian {
 
 // GPU layout (std430, 64 floats / 256 bytes per gaussian):
 //   [0..2]   position           [3]      opacity
-//   [4..6]   scale              [7]      pad
+//   [4..6]   scale              [7]      signed 1-based pose index (0 static)
 //   [8..11]  rotation (w,x,y,z)
 //   [12..14] color (raw DC)     [15]     pad
 //   [16..60] sh_rest (45 floats, RGB triples per coefficient)
@@ -40,7 +40,7 @@ struct SortContext {
 struct GSAnim;
 
 struct GaussianScene {
-    GSAnim*    animation; // optional fixed-geometry appearance track, original row order
+    GSAnim*    animation; // optional motion and appearance, original row order
     Gaussian*  gaussians;
     uint32_t   gaussian_count;
 

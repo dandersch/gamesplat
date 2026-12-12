@@ -115,7 +115,7 @@ static void measure_frame() {
     }
     const double prior_time = g_state->renderer.animation_time;
     app_frame();
-    if (g_state->scene.animation && g_state->scene.animation->version == 3 &&
+    if (g_state->scene.animation && g_state->scene.animation->version >= 3 &&
         prior_time != g_state->scene.animation->playback_time &&
         g_state->renderer.splat_render_mode != SplatRenderMode::AlphaBlendSorted)
         assert(g_state->renderer.stochastic_sample_count <= g_state->renderer.stochastic_samples_per_frame);

@@ -9,6 +9,7 @@
 #include <cstring>
 #include <cmath>
 #include <cctype>
+#include <algorithm>
 
 #include "gaussian_loader.h"
 
@@ -69,6 +70,14 @@ void pack_gpu_gaussians(const GaussianScene* scene, uint32_t first, uint32_t cou
         for (int k = 0; k < GAUSSIAN_SH_REST_FLOATS; k++) {
             d[16 + k] = g->sh_rest[k];
         }
+    }
+    if (!scene->animation) return;
+    // A rigid range shares one pose (negative); deform rows have individual
+    // positive indices. Intersect in global row space across upload chunks.
+    for (const auto& t : scene->animation->tracks) {
+        if (t.first >= first + count) break;
+        for (uint32_t i = std::max(first, t.first); i < std::min(first+count, t.first+t.count); ++i)
+            gpu[i-first].data[7] = t.rigid ? -float(t.pose_first+1) : float(t.pose_first+1+i-t.first);
     }
 }
 

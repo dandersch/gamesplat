@@ -1315,7 +1315,9 @@ static void app_frame(void) {
     if (state->scene.animation) {
         GSAnim& a = *state->scene.animation;
         ImGui::Text("GSAnim 0.%d: %.3g-second loop", a.version, a.duration);
-        ImGui::TextWrapped(a.version == 3 ? "Scene-linear light layers; per-pixel display transform." :
+        if (a.version == 4)
+            ImGui::Text("Motion tracks: %zu    RGB layers: %zu", a.tracks.size(), a.rgb_layers.size());
+        else ImGui::TextWrapped(a.version == 3 ? "Scene-linear light layers; per-pixel display transform." :
             "Synthetic snapshot loop, not the original Blender timeline. Baked appearance; no runtime lights.");
         if (a.version < 3 && a.linear) ImGui::TextWrapped("Coefficient crossfade test, not physical intermediate TV animation.");
         if (ImGui::Checkbox("Play", &a.playing)) a.selected_state = -1;
@@ -1326,7 +1328,7 @@ static void app_frame(void) {
         if (a.version == 3) {
             ImGui::SliderFloat("Exposure (EV)", &state->renderer.exposure_ev, -8, 8);
             ImGui::Text("Resident SH layers: %.2f MiB", a.layer_data.size()*2/1048576.0);
-        } else {
+        } else if (a.version < 3) {
             if (ImGui::SliderInt("State", &a.selected_state, -1, int(a.state_count)-1)) a.playing = false;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("-1 follows the timeline; selecting a state pauses playback.");
             ImGui::Text("Resident int8 deltas: %.2f MiB", a.deltas.size()/1048576.0);

@@ -81,6 +81,7 @@ layout(binding = 2) uniform AnimationUBO {
     vec4 animation_scales[12];
     int layer_count;
     int delta_stride;
+    int rgb_layer_count; // -1 outside GSAnim 0.4; zero for motion alone
 };
 
 int current_layer = -1;
@@ -139,7 +140,7 @@ vec4 fetch_vec4(uint splat_id, int k) {
         gaussian_data[local_id].data[base + 2],
         gaussian_data[local_id].data[base + 3]
     );
-    if (animation_count > 0 && k >= 3 && (k == 3 || delta_stride == 48)) {
+    if (animation_count > 0 && rgb_layer_count < 0 && k >= 3 && (k == 3 || delta_stride == 48)) {
         for (int c = 0; c < 4; ++c) {
             int slot = base + c;
             if (slot == 15 || slot >= 61) continue; // GPU padding, not SH
@@ -170,7 +171,7 @@ void main() {
     uint idx = local_idx + uint(gaussian_first);
 
     vec4 t0 = fetch_vec4(idx, 0);  // pos.xyz, opacity
-    vec4 t1 = fetch_vec4(idx, 1);  // scale.xyz, pad
+    vec4 t1 = fetch_vec4(idx, 1);  // scale.xyz, signed pose index
     vec4 t2 = fetch_vec4(idx, 2);  // rot (w,x,y,z)
     vec4 t3 = fetch_vec4(idx, 3);  // dc.rgb, pad
     vec3 position = t0.xyz;
@@ -178,6 +179,26 @@ void main() {
     vec3 scale = t1.xyz;
     vec4 rot = t2;
     vec3 dc = t3.xyz;
+
+    // The frame buffer starts with weighted RGB scales, followed by poses.
+    // Transform before the frustum test so previously hidden rows can enter.
+    if (t1.w != 0.0) {
+        int p = rgb_layer_count * 3 + (int(abs(t1.w)) - 1) * 10;
+        vec3 center = vec3(layer_weights[p].value, layer_weights[p+1].value, layer_weights[p+2].value);
+        vec4 q = vec4(layer_weights[p+3].value, layer_weights[p+4].value,
+                      layer_weights[p+5].value, layer_weights[p+6].value);
+        vec3 tail = vec3(layer_weights[p+7].value, layer_weights[p+8].value, layer_weights[p+9].value);
+        if (t1.w < 0.0) {
+            vec3 v = position - tail;
+            position = center + v + 2.0 * cross(q.yzw, cross(q.yzw, v) + q.x * v);
+            rot = vec4(q.x * rot.x - dot(q.yzw, rot.yzw),
+                       q.x * rot.yzw + rot.x * q.yzw + cross(q.yzw, rot.yzw));
+        } else {
+            position = center;
+            rot = q;
+            scale = tail;
+        }
+    }
 
     float effect_wave = 0.0;
     if (effect_params.w > 0.5) {
@@ -414,6 +435,14 @@ void main() {
 
         if (layer_count == 0)
             result += 0.5;
+        for (int l = 0; l < rgb_layer_count; ++l) {
+            uint word = animation_deltas[uint(l) * uint(animation_count) + idx].count;
+            ivec3 rgb = ivec3(uvec3(word, word >> 8u, word >> 16u) & 255u);
+            rgb = (rgb ^ 128) - 128;
+            result += vec3(rgb) * vec3(layer_weights[3*l].value, layer_weights[3*l+1].value,
+                                      layer_weights[3*l+2].value);
+        }
+        if (rgb_layer_count >= 0) result = clamp(result, 0.0, 1.0);
         vec3 weight = vec3(1.0);
         if (layer_count > 0)
             weight = vec3(layer_weights[layer * 3].value, layer_weights[layer * 3 + 1].value,
