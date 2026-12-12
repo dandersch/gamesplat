@@ -172,6 +172,33 @@ void main() {
 
 @program gps_expand gps_expand_cs
 
+// Native GL consumes the last three words as a DispatchIndirectCommand.
+// A separate dispatch sees all reservations, including a clipped final range.
+@cs gps_dispatch_cs
+struct GpsDispatchUIntData {
+    uint count;
+};
+layout(binding = 0) buffer GpsDispatchWorkCount {
+    GpsDispatchUIntData work_count[];
+};
+layout(binding = 0) uniform GpsDispatchUBO {
+    int max_work_items;
+};
+layout(local_size_x = 32) in;
+void main() {
+    if (gl_LocalInvocationIndex != 0u) return;
+    uint items = min(work_count[0].count, uint(max_work_items));
+    uint groups = (items + 255u) / 256u;
+    // Split evenly to fit the per-axis GL limit without padding a whole row.
+    uint rows = max(1u, (groups + 65534u) / 65535u);
+    work_count[2].count = (groups + rows - 1u) / rows;
+    work_count[3].count = rows;
+    work_count[4].count = 1u;
+}
+@end
+
+@program gps_dispatch gps_dispatch_cs
+
 @cs gps_splat_cs
 struct GpsPreparedSplatData {
     vec4 mean_basis; // xy mean, z l00, w l10
@@ -186,9 +213,7 @@ struct GpsSplatUIntData {
 layout(binding = 0) uniform GpsSplatUBO {
     vec2 viewport;
     int max_work_items;
-    float clip_z_01;
     float frame_seed;
-    int work_items_per_row;
     float supersample_factor;
 };
 
@@ -222,7 +247,7 @@ float inv_dilog(float x) {
 }
 
 void main() {
-    uint work_idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * uint(work_items_per_row);
+    uint work_idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
     uint actual_work_count = min(work_count[0].count, uint(max_work_items));
     if (work_idx >= actual_work_count) return;
     uint splat_id = point_work[work_idx].count;

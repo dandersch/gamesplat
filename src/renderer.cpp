@@ -60,6 +60,7 @@ static void renderer_destroy_shader_pipelines(Renderer* r) {
     renderer_destroy_shader_pipeline(&r->radix_scatter_pipeline);
     renderer_destroy_shader_pipeline(&r->gps_clear_pipeline);
     renderer_destroy_shader_pipeline(&r->gps_expand_pipeline);
+    renderer_destroy_shader_pipeline(&r->gps_dispatch_pipeline);
     renderer_destroy_shader_pipeline(&r->gps_splat_pipeline);
     renderer_destroy_shader_pipeline(&r->gps_resolve_pipeline);
     renderer_destroy_shader_pipeline(&r->accum_pipeline);
@@ -373,6 +374,16 @@ static bool renderer_create_shader_pipelines(Renderer* r) {
         pd.label = "gps-expand-pipeline";
         r->gps_expand_pipeline = sg_make_pipeline(&pd);
     }
+#if defined(SOKOL_GLCORE)
+    {
+        sg_pipeline_desc pd = {};
+        pd.compute = true;
+        pd.shader = sg_make_shader(gps_dispatch_shader_desc(sg_query_backend()));
+        pd.label = "gps-dispatch-pipeline";
+        r->gps_dispatch_pipeline = sg_make_pipeline(&pd);
+        if (sg_query_pipeline_state(r->gps_dispatch_pipeline) != SG_RESOURCESTATE_VALID) return false;
+    }
+#endif
     {
         sg_pipeline_desc pd = {};
         pd.compute = true;
@@ -709,7 +720,7 @@ static void renderer_release_gaussian_chunks(Renderer* r) {
 static size_t renderer_scene_buffer_bytes(uint32_t count, uint32_t work_items) {
     const size_t groups = ((size_t)count + 255u) / 256u;
     return (size_t)count * (sizeof(GpuGaussian) + 64u + 48u + 16u) + groups * 1024u +
-        (size_t)work_items * sizeof(uint32_t) + 44u;
+        (size_t)work_items * sizeof(uint32_t) + 56u;
 }
 
 // A scene cap limits total retained scene buffers; the allocation budget limits
@@ -1020,7 +1031,7 @@ bool renderer_upload_gaussians(Renderer* r, const GaussianScene* scene) {
     gps_gpu_release(&r->gps_gpu);
     bd = {};
     bd.usage.storage_buffer = true;
-    bd.size = sizeof(uint32_t) * 2u; // requested work count and overflow flag
+    bd.size = sizeof(uint32_t) * 5u; // requested count, overflow flag, dispatch x/y/z
     bd.label = "gps-work-count-buffer";
     r->gps_gpu.point_offset_buffer = sg_make_buffer(&bd);
     if (sg_query_buffer_state(r->gps_gpu.point_offset_buffer) != SG_RESOURCESTATE_VALID) return false;
@@ -2030,6 +2041,16 @@ static bool renderer_draw_gps_sample(Renderer* r, const GaussianScene* scene, co
             u.linear_color = scene->animation && scene->animation->version == 3;
             sg_apply_uniforms(UB_GpsExpandUBO, SG_RANGE_REF(u));
             sg_dispatch((int)((scene->gaussian_count + 255u) / 256u), 1, 1);
+#if defined(SOKOL_GLCORE)
+            sg_apply_pipeline(r->gps_dispatch_pipeline);
+            sg_bindings dispatch = {};
+            dispatch.views[VIEW_GpsDispatchWorkCount] = gps->point_offset_buffer_view;
+            sg_apply_bindings(&dispatch);
+            GpsDispatchUBO_t args = {};
+            args.max_work_items = (int)max_work_items;
+            sg_apply_uniforms(UB_GpsDispatchUBO, SG_RANGE_REF(args));
+            sg_dispatch(1, 1, 1);
+#endif
             sg_end_pass();
             }
             }
@@ -2070,15 +2091,23 @@ static bool renderer_draw_gps_sample(Renderer* r, const GaussianScene* scene, co
         u.viewport[0] = (float)gps_width;
         u.viewport[1] = (float)gps_height;
         u.max_work_items = (int)max_work_items;
-        u.clip_z_01 = cam->clip_z_01;
         u.frame_seed = (float)r->stochastic_frame_seed;
         u.supersample_factor = (float)supersample;
-        uint64_t group_count = ((uint64_t)max_work_items + 255u) / 256u;
-        uint32_t groups_x = group_count < 65535u ? (uint32_t)group_count : 65535u;
-        uint32_t groups_y = (uint32_t)((group_count + groups_x - 1u) / groups_x);
-        u.work_items_per_row = (int)(groups_x * 256u);
         sg_apply_uniforms(UB_GpsSplatUBO, SG_RANGE_REF(u));
+#if defined(SOKOL_GLCORE)
+        // Sokol handles SSBO hazards at binding time but has no indirect API.
+        // The command reader needs its own barrier and a separate binding.
+        const sg_gl_buffer_info command = sg_gl_query_buffer_info(gps->point_offset_buffer);
+        glMemoryBarrier(GL_COMMAND_BARRIER_BIT);
+        glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, command.buf[command.active_slot]);
+        glDispatchComputeIndirect(2 * sizeof(uint32_t));
+        glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, 0);
+#else
+        uint32_t group_count = (max_work_items + 255u) / 256u;
+        uint32_t groups_y = (group_count + 65534u) / 65535u;
+        uint32_t groups_x = (group_count + groups_y - 1u) / groups_y;
         sg_dispatch((int)groups_x, (int)groups_y, 1);
+#endif
         sg_end_pass();
         }
         }
