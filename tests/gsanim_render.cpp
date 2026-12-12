@@ -37,7 +37,9 @@ static void measure_init() {
     if (memory_supported) glGetIntegerv(0x9049, &initial_free_kb);
     double begin = now_seconds();
     app_init();
-    if (!g_state->scene_loaded) { fprintf(stderr, "Scene load failed\n"); exit(1); }
+    if (!g_state->scene_loaded || !g_state->renderer.gaussian_chunk_count) {
+        fprintf(stderr, "Scene load or GPU upload failed\n"); exit(1);
+    }
     glFinish();
     startup_ms = (now_seconds()-begin)*1000;
     warmup = sargs_exists("warmup") ? atof(sargs_value("warmup")) : 3;
@@ -129,6 +131,21 @@ static void measure_frame() {
         const char* mode = sargs_value("render_mode");
         assert(g_state->renderer.splat_render_mode == (!strcmp(mode, "gps") ? SplatRenderMode::GaussianPointSplatting :
             !strcmp(mode, "stochastic") ? SplatRenderMode::StochasticSplats : SplatRenderMode::AlphaBlendSorted));
+    }
+    if (g_state->renderer.splat_render_mode == SplatRenderMode::GaussianPointSplatting) {
+        const auto& r = g_state->renderer;
+        const auto& gps = r.gps_gpu;
+        const auto info = sg_gl_query_buffer_info(gps.point_offset_buffer);
+        uint32_t words[5] = {};
+        glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+        glBindBuffer(GL_COPY_READ_BUFFER, info.buf[info.active_slot]);
+        glGetBufferSubData(GL_COPY_READ_BUFFER, 0, sizeof(words), words);
+        glBindBuffer(GL_COPY_READ_BUFFER, 0);
+        assert(glGetError() == GL_NO_ERROR);
+        const uint32_t groups = (std::min(words[0], gps.max_work_items) + 255u) / 256u;
+        assert(words[2] <= 65535 && words[3] > 0 && words[3] <= 65535 && words[4] == 1);
+        assert(words[2] * words[3] >= groups && words[2] * words[3] - groups < words[3]);
+        printf("GPS requested=%u clipped=%u samples=%u\n", words[0], words[1], r.stochastic_sample_count);
     }
     const char* capture = sargs_value("capture");
     if (capture[0]) {
