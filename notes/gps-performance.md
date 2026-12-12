@@ -102,6 +102,21 @@ depth prefix into the winner ID: it added bit manipulation and did not
 consistently improve the 4× runs. Repeat on hardware before trading ID range
 for fewer projected-buffer reads.
 
+### Image checks
+
+With the same stationary 720p camera and 2× grid, enabling accumulation
+reduced normalized RGB RMSE against the sorted alpha capture from 0.0780
+at one frame to 0.0432, 0.0284, 0.0233 and 0.0218 at 4, 16, 64 and 256
+frames. At 128 frames both builds scored 0.0223 to four decimal places.
+The alpha captures matched byte for byte. These are ImageMagick `compare
+-metric RMSE` results on display-space PPMs, a check for drift rather than
+a ground-truth quality score. The two render modes use different filters.
+
+Two independent 48-frame runs of the new renderer at 1080p, 4×, 16M
+produced identical float captures without clipping. The bundled scene also
+rendered and accumulated in Chromium using WebGPU with SwiftShader. Neither
+software backend measures hardware atomic contention reliably.
+
 The older experiments below describe earlier versions of this pipeline.
 
 ## Profiling workflow
